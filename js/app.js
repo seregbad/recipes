@@ -1029,7 +1029,13 @@
   function rcKeepDraft() {
     try { if (receiptDraft) localStorage.setItem(RC_DRAFT_KEY, JSON.stringify(receiptDraft)); else localStorage.removeItem(RC_DRAFT_KEY); } catch (e) { /* память недоступна — черновик живёт до перезапуска */ }
   }
-  try { const s = localStorage.getItem(RC_DRAFT_KEY); if (s) receiptDraft = JSON.parse(s); } catch (e) { receiptDraft = null; }
+  try { const s = localStorage.getItem(RC_DRAFT_KEY); if (s) {
+      receiptDraft = JSON.parse(s);
+      // В версии v19 названия могли сохраниться только в подписи к строке.
+      for (const item of receiptDraft?.items || []) {
+        if (!item.name?.trim() && item.orig) item.name = item.orig;
+      }
+    } } catch (e) { receiptDraft = null; }
   // окно с чеком закрывается, а чек не сохранён — правки из формы остаются в черновике, к нему можно вернуться из «Покупок»
   function rcBeforeClose() {
     const f = $('#modal form.receipt');
@@ -1185,7 +1191,7 @@
   // Если раньше строку назвали общо («свинина»), а в справочнике есть точнее («свинина лопатка») — берём точное.
   function rcName(orig, cat, vocab) {
     const product = rcProduct(orig, cat, vocab), learned = rcLookup(orig);
-    if (!learned) return product;
+    if (!learned?.name?.trim()) return product?.trim() || orig;
     const inCat = cat.some((c) => c.name === product);
     return inCat && U.sameIng(learned.name, product) && U.stems(product).length > U.stems(learned.name).length ? product : learned.name;
   }
@@ -1251,7 +1257,7 @@
     if (rcBusy) { toast('Дождитесь окончания обработки чека'); return false; }
     return !receiptDraft || confirm('Заменить текущий черновик новым чеком?');
   }
-  async function rcLookup(qr) {
+  async function rcFetchByQr(qr) {
     if (!qr) return rcMenu('QR кассового чека не найден. Снимите код крупнее или введите реквизиты.');
     if (qr.refund) return rcMenu('Это возврат. Его нельзя записать как покупку.');
     if (!canReplace()) return rcMenu();
@@ -1277,7 +1283,7 @@
     $('#modal').addEventListener('close', () => ctrl.abort(), { once: true, signal: ctrl.signal });
     try {
       const qr = await Receipt.cameraQR($('#modal video'), ctrl.signal);
-      if (!ctrl.signal.aborted) await rcLookup(qr);
+      if (!ctrl.signal.aborted) await rcFetchByQr(qr);
     } catch (e) {
       if (!ctrl.signal.aborted) rcMenu(e.name === 'NotAllowedError' ? 'Нет доступа к камере. Разрешите доступ или выберите фото.' : e.message);
     }
@@ -1287,7 +1293,7 @@
     const panel = $('#rc-photo');
     try {
       const qr = await Receipt.quickQR([file]);
-      if (panel.isConnected && $('#modal').open) await rcLookup(qr);
+      if (panel.isConnected && $('#modal').open) await rcFetchByQr(qr);
     } catch (e) { if (panel.isConnected && $('#modal').open) rcMenu(e.message); }
   }
   function rcManual() {
@@ -1303,12 +1309,12 @@
     if (!(total > 0 && total < 1e10)) return toast('Проверьте сумму');
     const raw = Receipt.qrFromText({ fiscal: { fn: f.num0.value, fd: f.num1.value, fp: f.num2.value },
       stamp: { date: f.day.value, time: f.clock.value }, total });
-    return rcLookup(Receipt.parseQR(raw));
+    return rcFetchByQr(Receipt.parseQR(raw));
   }
   function rcPaste(f) {
     const text = f.body.value.trim();
     const qr = /^t=\d/i.test(text) && !/\s/.test(text) && Receipt.parseQR(text);
-    if (qr && !text.includes('\n')) return rcLookup(qr);
+    if (qr && !text.includes('\n')) return rcFetchByQr(qr);
     const p = Receipt.parseText(text);
     if (!p.items.length) return toast('Не нашёл товары. Вставьте строки с ценами.');
     return openReceiptScan([], { ...p, text, qr: null, info: {}, qrraw: '', ocrTotal: p.total });
@@ -1561,6 +1567,10 @@
 
   async function saveReceipt(f, lump) {
     const d = readReceiptForm(f);
+    if (!lump && d.items.some(it => it.on && !it.name && num2(it.total) > 0)) {
+      toast('Укажите название для каждой отмеченной позиции или снимите галочку');
+      return;
+    }
     const date = d.date || U.today();
     // чек узнаём по QR-коду, а без него — по дате, времени и итогу из текста
     const key = d.qr ? d.qr.key : d.stamp && d.ocrTotal ? `t-${d.stamp.date}-${d.stamp.time}-${money(d.ocrTotal)}` : '';
