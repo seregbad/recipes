@@ -1,6 +1,14 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
+  const APP_VERSION = 'v23';
+  const brand = $('.topbar .brand');
+  if (brand) {
+    const version = document.createElement('small');
+    version.textContent = APP_VERSION;
+    version.style.cssText = 'font-size:0.72rem;font-weight:500;color:var(--muted);white-space:nowrap';
+    brand.appendChild(version);
+  }
   const esc = U.esc;
   const CFG = window.APP_CONFIG || {};
   const REMIND_DAYS = CFG.remindDays || 7;
@@ -1261,7 +1269,7 @@
   });
   const rcHead = title => `<div class="form-head"><h2>${title}</h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>`;
   function rcMenu(note = '') {
-    openModal(`<div class="form">${rcHead('Добавить чек · v22')}
+    openModal(`<div class="form">${rcHead('Добавить чек · ' + APP_VERSION)}
       ${note ? `<p role="alert" class="warn-text">${esc(note)}</p>` : ''}
       ${receiptDraft ? '<button class="btn" data-act="rc-resume">Продолжить черновик</button>' : ''}
       <button class="btn primary" data-act="rc-camera">${icon('camera')} Сканировать QR</button>
@@ -1516,7 +1524,7 @@
     const shops = [...new Set(['Пловдив', ...Store.all('shopping').map((s) => s.shop).filter(Boolean)])];
     const lm = rcListMatches(d.items);
     return `<form class="form receipt" data-form="receipt">
-      <div class="form-head"><h2>Проверьте чек <small class="muted small">v22</small></h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>
+      <div class="form-head"><h2>Проверьте чек <small class="muted small">${APP_VERSION}</small></h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>
       ${d.fns ? `<p class="small ok-text">${icon('check', 'tiny')} <b>Проверено по базе ФНС</b>: ${esc(U.fmtDate(qr.date))}${qr.time ? `, ${esc(qr.time)}` : ''} · <b>${money(qr.sum)} ₽</b>. Названия, количества и цены — точные из чека.</p>`
         : d.fnsError ? `<p class="small warn-text">Запрос в ФНС не удался: ${esc(d.fnsError)}. Реквизиты остались в черновике. <button type="button" class="linklike" data-act="rc-fns">Повторить запрос</button></p>`
         : !fnsToken() && d.qrraw ? `<p class="muted small">Реквизиты чека прочитаны. Если указать токен proverkacheka.com в настройках, позиции будут подставляться точно из базы ФНС.</p>` : ''}
@@ -2160,7 +2168,7 @@
     const cloud = Store.mode === 'cloud';
     const c = (k) => Store.all(k).length;
     return `
-      <div class="page-head"><h1>Настройки</h1><span class="muted small">Версия v22</span></div>
+      <div class="page-head"><h1>Настройки</h1><span class="muted small">Версия ${APP_VERSION}</span></div>
       <section class="card">
         <h2>Где хранятся данные</h2>
         ${cloud
