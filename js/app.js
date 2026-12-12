@@ -1241,7 +1241,7 @@
   });
   const rcHead = title => `<div class="form-head"><h2>${title}</h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>`;
   function rcMenu(note = '') {
-    openModal(`<div class="form">${rcHead('Добавить чек')}
+    openModal(`<div class="form">${rcHead('Добавить чек · v21')}
       ${note ? `<p role="alert" class="warn-text">${esc(note)}</p>` : ''}
       ${receiptDraft ? '<button class="btn" data-act="rc-resume">Продолжить черновик</button>' : ''}
       <button class="btn primary" data-act="rc-camera">${icon('camera')} Сканировать QR</button>
@@ -1486,13 +1486,17 @@
   }
 
   function receiptForm(d) {
+    // Восстановить пустые названия перед отрисовкой, включая старые черновики.
+    for (const item of d.items) {
+      if (!String(item.name || '').trim() && item.orig) item.name = item.orig;
+    }
     const qr = d.qr;
     const date = d.date || (qr && qr.date) || U.today();
     const lastShop = (Store.all('shopping').filter((s) => s.shop).sort((a, b) => String(b.bought_on).localeCompare(String(a.bought_on)))[0] || {}).shop || '';
     const shops = [...new Set(['Пловдив', ...Store.all('shopping').map((s) => s.shop).filter(Boolean)])];
     const lm = rcListMatches(d.items);
     return `<form class="form receipt" data-form="receipt">
-      <div class="form-head"><h2>Проверьте чек</h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>
+      <div class="form-head"><h2>Проверьте чек <small class="muted small">v21</small></h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>
       ${d.fns ? `<p class="small ok-text">${icon('check', 'tiny')} <b>Проверено по базе ФНС</b>: ${esc(U.fmtDate(qr.date))}${qr.time ? `, ${esc(qr.time)}` : ''} · <b>${money(qr.sum)} ₽</b>. Названия, количества и цены — точные из чека.</p>`
         : d.fnsError ? `<p class="small warn-text">Запрос в ФНС не удался: ${esc(d.fnsError)}. Реквизиты остались в черновике. <button type="button" class="linklike" data-act="rc-fns">Повторить запрос</button></p>`
         : !fnsToken() && d.qrraw ? `<p class="muted small">Реквизиты чека прочитаны. Если указать токен proverkacheka.com в настройках, позиции будут подставляться точно из базы ФНС.</p>` : ''}
@@ -1513,9 +1517,10 @@
       </div>
       <datalist id="dl-shops">${shops.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
       ${d.items.length ? `<div class="rc-head"><span></span><span>Продукт</span><span>Кол-во</span><span>₽</span><span></span></div>
+      ${d.items.some(it => it.orig) ? '<button type="button" class="btn small" data-act="rc-fill">Заполнить пустые названия из чека</button>' : ''}
       <div class="rc-rows">${d.items.map((it, i) => `<div class="rc-row ${it.on ? '' : 'off'}" data-i="${i}">
         <input type="checkbox" name="on" ${it.on ? 'checked' : ''} aria-label="Учитывать">
-        <div class="rc-name"><input name="n" data-suggest value="${esc(it.name)}" aria-label="Продукт">${it.orig && U.norm(it.orig) !== U.norm(it.name) ? `<small>${esc(it.orig)}</small>` : ''}${it.doubt ? '<small class="warn-text">цифры в строке не сходятся — проверьте сумму</small>' : ''}${lm[i] ? `<small class="ok-text rc-inlist">${icon('cart', 'tiny')} в «Купить»: ${esc(lm[i].name)} → куплено</small>` : ''}</div>
+        <div class="rc-name"><input type="text" autocomplete="off" style="color:var(--text,#232323);-webkit-text-fill-color:currentColor;font-size:16px" name="n" data-suggest value="${esc(it.name || it.orig)}" aria-label="Продукт">${it.orig && U.norm(it.orig) !== U.norm(it.name) ? `<small>${esc(it.orig)}</small>` : ''}${it.doubt ? '<small class="warn-text">цифры в строке не сходятся — проверьте сумму</small>' : ''}${lm[i] ? `<small class="ok-text rc-inlist">${icon('cart', 'tiny')} в «Купить»: ${esc(lm[i].name)} → куплено</small>` : ''}</div>
         <div class="rc-qty"><input name="q" inputmode="decimal" value="${esc(it.qty)}" aria-label="Количество">${unitSelect(it.unit)}</div>
         <input name="p" class="rc-price" inputmode="decimal" value="${esc(money(it.total))}" aria-label="Сумма, ₽">
         <button type="button" class="icon-btn" data-act="rc-del" data-i="${i}" aria-label="Удалить строку">${icon('trash')}</button>
@@ -2418,6 +2423,22 @@
     'ocr-engine-nn': () => {
       lsSet('kuhnya-ocr-engine', null); lsSet('kuhnya-nn-crashes', null); lsSet('kuhnya-ocr-lowmem', null);
       toast('Нейросеть снова включена'); refresh();
+    },
+    'rc-fill': (el) => {
+      const f = el.closest('form');
+      let count = 0;
+      for (const row of f.querySelectorAll('.rc-row')) {
+        const input = row.querySelector('[name="n"]');
+        const original = receiptDraft.items[Number(row.dataset.i)]?.orig;
+        if (!input.value.trim() && original) {
+          input.value = original;
+          count++;
+        }
+      }
+      readReceiptForm(f);
+      rcKeepDraft();
+      $('#rc-sum').innerHTML = receiptSumHtml(receiptDraft);
+      el.textContent = count ? 'Заполнено названий: ' + count : 'Нет пустых полей с подписью';
     },
     'rc-resume': () => { if (receiptDraft) { openModal(receiptForm(receiptDraft)); refresh(); } },
     'rc-drop': async () => {
