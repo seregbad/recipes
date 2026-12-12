@@ -1,7 +1,7 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
-  const APP_VERSION = 'v25';
+  const APP_VERSION = 'v26';
   const brand = $('.topbar .brand');
   if (brand) {
     const version = document.createElement('small');
@@ -1080,6 +1080,7 @@
     if (map[k]) return map[k];
     let best = null, bd = Infinity;
     for (const key of Object.keys(map)) {
+      if (map[key].manual) continue;
       if (Math.abs(key.length - k.length) > 4) continue;
       const d = Receipt.lev(key, k);
       if (d < bd) { bd = d; best = key; }
@@ -1090,10 +1091,13 @@
     const cur = Store.get('settings', RC_NAMES_ID) || { id: RC_NAMES_ID, map: {} };
     const map = { ...cur.map };
     let changed = false;
+    const cat = catalog(), vocab = rcVocab();
     for (const r of rows) {
       const k = rcKey(r.orig);
+      // Не закрепляем автоматическую догадку как выбор человека.
+      if (r.name === rcProduct(r.orig, cat, vocab) && !map[k]) continue;
       if (k.length < 4 || !r.name || (map[k] && map[k].name === r.name)) continue;
-      map[k] = { name: r.name };
+      map[k] = { name: r.name, manual: r.name !== rcProduct(r.orig, cat, vocab) };
       changed = true;
     }
     const keys = Object.keys(map);
@@ -1175,11 +1179,88 @@
     if (/^(?:яйц[ао](?:кур|столов|отбор|[cс][0оo123в])|курин[а-я]*яйц)/.test(s)) return 'яйцо куриное';
     return '';
   }
+  // Индекс строится один раз для текущего справочника, включая свои продукты.
+  let rcIndexSource, rcIndex;
+  function rcLabelIndex(cat) {
+    if (cat === rcIndexSource) return rcIndex;
+    const words = new Set(), byStem = new Map();
+    for (const { name } of cat) {
+      const raw = U.norm(name).split(/[\s-]+/);
+      if (raw.some(w => /^\d/.test(w))) continue;
+      const terms = raw.filter(w => rcStems(w).length);
+      if (!terms.length) continue;
+      const entry = { name, terms, stems: terms.map(w => rcStems(w)[0]) };
+      terms.forEach((word, i) => {
+        if (word.length >= 3) words.add(word);
+        const key = entry.stems[i];
+        if (!byStem.has(key)) byStem.set(key, new Set());
+        byStem.get(key).add(entry);
+      });
+    }
+    rcIndexSource = cat;
+    return rcIndex = { words, byStem };
+  }
+
+  function rcMatchLabel(clean, cat) {
+    const { words, byStem } = rcLabelIndex(cat);
+    // Делим склейку только при двух известных словах. «Сырок» не режем до «сыр».
+    const tokens = [];
+    for (const w of U.norm(clean).split(/[\s\d-]+/)) {
+      if (!w) continue;
+      if (tokens.length && /^(?:со|с|вкусом|ароматом)$/.test(w) && tokens.some(t => byStem.has(rcStems(t)[0]))) {
+        tokens.push('|');
+        continue;
+      }
+      if (w.length >= 7 && !words.has(w)) {
+        let cut = w.length - 3;
+        while (cut >= 3 && !(words.has(w.slice(0, cut)) && words.has(w.slice(cut)))) cut--;
+        if (cut >= 3) { tokens.push(w.slice(0, cut), w.slice(cut)); continue; }
+      }
+      if (w.length >= 3 || w === 'цб') tokens.push(w);
+    }
+    const stems = tokens.map(w => rcStems(w)[0]);
+    const split = tokens.indexOf('|');
+    const candidates = new Set();
+    stems.forEach((stem, i) => {
+      if (!stem || (split >= 0 && i > split)) return;
+      for (const item of byStem.get(stem) || []) candidates.add(item);
+    });
+    let best = null, score = -Infinity, tie = false;
+    for (const item of candidates) {
+      const used = new Set();
+      let exact = 0, anchored = false;
+      for (const [j, key] of item.stems.entries()) {
+        let i = stems.findIndex((s,k) => !used.has(k) && s === key);
+        if (i >= 0) {
+          if (split < 0 || i < split) anchored = true;
+          if (tokens[i] === item.terms[j]) exact++;
+        } else {
+          // Короткое сокращение допустимо лишь при совпадении другого слова.
+          i = tokens.findIndex((w,k) => !used.has(k) && w.length >= 3 && item.terms[j].startsWith(w));
+        }
+        if (i < 0) break;
+        used.add(i);
+      }
+      if (!anchored || used.size !== item.terms.length) continue;
+      const first = Math.min(...used), last = Math.max(...used);
+      if (split >= 0 && last > split && !/ (?:с|со) /.test(item.name)) continue;
+      if (item.terms.length === 1 && (!exact || first === 0)) continue;
+      const rank = item.terms.length * 100 + exact * 8 - first * 3 - (last - first);
+      if (rank > score) { best = item; score = rank; tie = false; }
+      else if (rank === score && best.name !== item.name) tie = true;
+    }
+    return tie ? null : best;
+  }
   function rcProduct(name, cat, vocab) {
     const clean = rcCleanLabel(name);
+    if (/^(?:крупа гречнев|гречневая крупа)/.test(clean)) return 'гречка';
     const known = rcKnownLabel(clean);
     if (known) return known;
-    name = clean || name;
+    const match = rcMatchLabel(clean, cat);
+    if (match && match.terms.length > 1) return match.name;
+    return rcShortName(clean || name, cat, vocab, match);
+  }
+  function rcShortName(name, cat, vocab, match = null) {
     const words = productName(Receipt.fixName(name, vocab.list)).split(/[\s-]+/).filter((w) => (w.length >= 3 || /^[a-z]{2,}$/.test(w) || w === 'цб') && !RC_GENERIC.has(w));
     const ts = rcStems(words.join(' '));
     let best = null, bs = 0;
@@ -1196,6 +1277,7 @@
         if (score > bs) { bs = score; best = it; }
       }
     }
+    if (match && !best) return match.name;
     return best ? best.name : words.slice(0, 3).join(' ') || productName(name);
   }
   // Строка чека и позиция из «Купить» — одно и то же? Сравниваем и с подставленным названием, и с текстом чека:
@@ -1247,9 +1329,14 @@
     if (previous[product] === old || (product.startsWith('пюре детское') && /^пюре баб(?:ушкино)? лукошко$/.test(old))) return product;
     return '';
   }
+  function rcOldAuto(orig, current, cat, vocab) {
+    if (!orig || !current) return false;
+    return U.norm(current) === U.norm(rcShortName(rcCleanLabel(orig) || orig, cat, vocab));
+  }
   function rcName(orig, cat, vocab) {
     const product = rcProduct(orig, cat, vocab), learned = rcLookup(orig);
-    if (!learned?.name?.trim() || rcPreviousGuess(orig, learned.name) || rcKey(learned.name) === rcKey(orig) ||
+    if (learned?.manual && learned.name?.trim()) return learned.name;
+    if (!learned?.name?.trim() || (learned.name !== product && rcOldAuto(orig, learned.name, cat, vocab)) || rcPreviousGuess(orig, learned.name) || rcKey(learned.name) === rcKey(orig) ||
         (rcKnownLabel(rcCleanLabel(orig)) && rcKnownLabel(rcCleanLabel(learned.name)) === product)) return product?.trim() || orig;
     const inCat = cat.some((c) => c.name === product);
     return inCat && U.sameIng(learned.name, product) && U.stems(product).length > U.stems(learned.name).length ? product : learned.name;
@@ -2489,7 +2576,7 @@
       for (const it of d.items) {
         if (!it.orig) continue;
         const candidate = rcProduct(it.orig, cat, words);
-        if (!it.name || rcPreviousGuess(it.orig, it.name) || rcKey(it.name) === rcKey(it.orig) || rcKnownLabel(rcCleanLabel(it.name)) === candidate ||
+        if (!it.name || rcOldAuto(it.orig, it.name, cat, words) || rcPreviousGuess(it.orig, it.name) || rcKey(it.name) === rcKey(it.orig) || rcKnownLabel(rcCleanLabel(it.name)) === candidate ||
             (rcCleanLabel(it.name) !== U.norm(it.name) && rcProduct(it.name, cat, words) === candidate)) {
           it.name = candidate || it.orig;
         }
