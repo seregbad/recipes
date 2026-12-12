@@ -1,7 +1,7 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
-  const APP_VERSION = 'v23';
+  const APP_VERSION = 'v24';
   const brand = $('.topbar .brand');
   if (brand) {
     const version = document.createElement('small');
@@ -1271,13 +1271,16 @@
   function rcMenu(note = '') {
     openModal(`<div class="form">${rcHead('Добавить чек · ' + APP_VERSION)}
       ${note ? `<p role="alert" class="warn-text">${esc(note)}</p>` : ''}
-      ${receiptDraft ? '<button class="btn" data-act="rc-resume">Продолжить черновик</button>' : ''}
-      <button class="btn primary" data-act="rc-camera">${icon('camera')} Сканировать QR</button>
-      <label class="btn">Выбрать фото QR<input type="file" accept="image/*" data-act-change="rc-photo" hidden></label>
-      <button class="btn" data-act="rc-manual">Ввести реквизиты покупки</button>
-      <label class="btn">Распознать текст с фото<input type="file" accept="image/*" ${IS_IOS ? '' : 'multiple'} data-act-change="receipt" hidden></label>
+      ${receiptDraft ? '<button class="btn" data-act="rc-resume">Вернуться к чеку</button>' : ''}
+      <button class="btn primary" data-act="rc-camera">${icon('camera')} Сканировать QR-код</button>
+      <small>Наведите камеру на квадратный код внизу чека.</small>
+      <label class="btn">Выбрать фото с QR-кодом<input type="file" accept="image/*" data-act-change="rc-photo" hidden></label>
+      <details><summary style="cursor:pointer;padding:8px 0">Другие способы</summary><div class="form">
+      <label class="btn">Прочитать чек по фото без QR-кода<input type="file" accept="image/*" ${IS_IOS ? '' : 'multiple'} data-act-change="receipt" hidden></label>
+      <button class="btn" data-act="rc-manual">Ввести цифры с чека</button>
       <button class="btn" data-act="rc-text">Вставить текст чека</button>
-      <button class="btn" data-act="rc-history">История чеков</button>
+      </div></details>
+      <button class="btn" data-act="rc-history">Сохранённые чеки</button>
       <small>Фото остаётся на устройстве. Для проверки реквизиты чека отправляются в proverkacheka.com. ${fnsToken() ? '' : 'Для загрузки товаров нужен токен в настройках.'}</small>
     </div>`);
   }
@@ -1286,13 +1289,13 @@
     return !receiptDraft || confirm('Заменить текущий черновик новым чеком?');
   }
   async function rcFetchByQr(qr) {
-    if (!qr) return rcMenu('QR кассового чека не найден. Снимите код крупнее или введите реквизиты.');
+    if (!qr) return rcMenu('Код не виден. Поднесите чек ближе или выберите «Другие способы».');
     if (qr.refund) return rcMenu('Это возврат. Его нельзя записать как покупку.');
     if (!canReplace()) return rcMenu();
     const d = { qr, qrraw: qr.raw, items: [], info: {}, text: '' };
     receiptDraft = d;
     rcKeepDraft();
-    const modal = openModal('<div class="form" data-keep id="rc-query">Получаю товары по реквизитам…</div>');
+    const modal = openModal('<div class="form" data-keep id="rc-query">Загружаю покупки…</div>');
     const query = $('#rc-query');
     rcBusy = true;
     try {
@@ -1303,7 +1306,7 @@
     } finally { rcBusy = false; }
   }
   async function rcLive() {
-    openModal(`<div class="form">${rcHead('Наведите на QR чека')}
+    openModal(`<div class="form">${rcHead('Поместите QR-код в рамку')}
       <div style="position:relative"><video playsinline muted autoplay style="display:block;width:100%;aspect-ratio:1;object-fit:cover;background:#222"></video>
       <div style="position:absolute;inset:8%;border:3px solid white;border-radius:16px;pointer-events:none"></div></div>
       <button class="btn" data-act="rc-menu">Другой способ</button></div>`);
@@ -1325,12 +1328,12 @@
     } catch (e) { if (panel.isConnected && $('#modal').open) rcMenu(e.message); }
   }
   function rcManual() {
-    openModal(`<form class="form" data-form="rc-manual">${rcHead('Реквизиты покупки')}
+    openModal(`<form class="form" data-form="rc-manual">${rcHead('Цифры с чека')}
       <label>Дата<input name="day" type="date" required max="${U.today()}" value="${U.today()}"></label>
       <label>Время<input name="clock" type="time" required></label>
       <label>Сумма, ₽<input name="amount" required inputmode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?"></label>
       ${['ФН','ФД','ФП (ФПД)'].map((label,i) => `<label>${label}<input name="num${i}" required inputmode="numeric" pattern="[0-9]${i ? '{1,10}' : '{16}'}"></label>`).join('')}
-      <button class="btn primary">Получить товары</button></form>`);
+      <button class="btn primary">Найти чек</button></form>`);
   }
   function rcManualSubmit(f) {
     const total = Number(f.amount.value.replace(',', '.'));
@@ -1354,7 +1357,7 @@
       if (!groups.has(s.receipt)) groups.set(s.receipt, []);
       groups.get(s.receipt).push(s);
     }
-    openModal(`<div class="form">${rcHead('История чеков')}
+    openModal(`<div class="form">${rcHead('Сохранённые чеки')}
       ${[...groups.values()].map(rows => `<details><summary>${esc(rows[0].bought_on)} · ${esc(rows[0].shop || 'Чек')} · ${money(rows.reduce((sum,r) => sum + num2(r.price),0))} ₽</summary>
       ${rows.map(r => `<p>${esc(r.name)} · ${esc(r.price)} ₽</p>`).join('')}</details>`).join('') || 'Сохранённых чеков пока нет.'}</div>`);
   }
@@ -1525,8 +1528,8 @@
     const lm = rcListMatches(d.items);
     return `<form class="form receipt" data-form="receipt">
       <div class="form-head"><h2>Проверьте чек <small class="muted small">${APP_VERSION}</small></h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>
-      ${d.fns ? `<p class="small ok-text">${icon('check', 'tiny')} <b>Проверено по базе ФНС</b>: ${esc(U.fmtDate(qr.date))}${qr.time ? `, ${esc(qr.time)}` : ''} · <b>${money(qr.sum)} ₽</b>. Названия, количества и цены — точные из чека.</p>`
-        : d.fnsError ? `<p class="small warn-text">Запрос в ФНС не удался: ${esc(d.fnsError)}. Реквизиты остались в черновике. <button type="button" class="linklike" data-act="rc-fns">Повторить запрос</button></p>`
+      ${d.fns ? `<p class="small ok-text">${icon('check', 'tiny')} <b>Чек найден</b>: ${esc(U.fmtDate(qr.date))}${qr.time ? `, ${esc(qr.time)}` : ''} · <b>${money(qr.sum)} ₽</b>. Проверьте товары и нажмите «Сохранить покупки».</p>`
+        : d.fnsError ? `<p class="small warn-text">Не удалось загрузить товары. ${esc(d.fnsError)}. Чек сохранён как черновик. <button type="button" class="linklike" data-act="rc-fns">Попробовать ещё раз</button></p>`
         : !fnsToken() && d.qrraw ? `<p class="muted small">Реквизиты чека прочитаны. Если указать токен proverkacheka.com в настройках, позиции будут подставляться точно из базы ФНС.</p>` : ''}
       ${d.fns ? '' : `<p class="small ${qr ? '' : 'warn-text'}">${qr
         ? `${icon('check', 'tiny')} QR-код: ${esc(U.fmtDate(qr.date))}, ${esc(qr.time)} · <b>${money(qr.sum)} ₽</b>${qr.refund ? ' · <b>возврат</b>' : ''}`
@@ -1535,34 +1538,31 @@
           : 'QR-код не нашёлся: проверьте дату. Сумму считаю по позициям.'}
         ${d.discountApplied ? `<br>${icon('check', 'tiny')} Скидка ${money(d.discountApplied)} ₽ из чека уже разнесена по позициям.` : ''}
         ${d.items.some((i) => i.fixed) ? `<br>${icon('check', 'tiny')} В ${d.items.filter((i) => i.fixed).length} поз. цифра прочиталась неточно — исправлена по проверке «количество × цена = сумма».` : ''}</p>`}
-      ${d.fns ? '' : d.info && d.info.engine === 'tess' ? (/выключена/.test(d.info.nnError || '')
-        ? `<p class="small warn-text">Чек прочитан <b>облегчённым способом</b>: нейросеть на этом телефоне выключена после вылетов, а этот способ хуже читает названия и изогнутые строки. Проверьте позиции. Точнее всего — токен ФНС в Настройках: тогда чек с QR-кодом берётся из базы налоговой.</p>`
-        : `<p class="small warn-text">Чек прочитан <b>запасным способом</b> (он заметно хуже): нейросеть на этом устройстве не сработала — ${esc(d.info.nnError || 'причина неизвестна')}. Пришлите снимок этого окна, разберёмся.</p>`) : d.info && d.info.engine ? `<p class="muted small">Распознавание: нейросеть${d.info.conf ? `, уверенность ${d.info.conf}%` : ''}.</p>` : ''}
-      ${!d.fns && d.info && d.info.textH && d.info.textH < 13 ? `<p class="small warn-text">Чек снят мелко (буквы около ${d.info.textH} px), названия могли прочитаться с ошибками. Длинный чек лучше снимать двумя-тремя фото по частям с небольшим перекрытием и выбирать их все сразу — приложение склеит.</p>` : ''}
+      ${!d.fns && d.info?.engine ? '<p class="small">Проверьте названия и цены. Если текст на фото мелкий, попробуйте снять чек ближе.</p>' : ''}
       <div class="grid2">
         <label>Дата покупки<input type="date" name="date" value="${esc(date)}" max="${U.today()}" required></label>
         <label>Магазин<input name="shop" list="dl-shops" value="${esc(d.shop != null ? d.shop : lastShop)}" placeholder="необязательно"></label>
       </div>
       <datalist id="dl-shops">${shops.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
       ${d.items.length ? `<div class="rc-head"><span></span><span>Продукт</span><span>Кол-во</span><span>₽</span><span></span></div>
-      ${d.items.some(it => it.orig) ? '<button type="button" class="btn small" data-act="rc-fill">Заполнить пустые названия из чека</button><button type="button" class="btn small" data-act="rc-clean">Сократить названия</button>' : ''}
+      ${d.items.some(it => it.orig) ? '<button type="button" class="btn small" data-act="rc-fill">Заполнить пропуски</button><button type="button" class="btn small" data-act="rc-clean">Упростить названия</button>' : ''}
       <div class="rc-rows">${d.items.map((it, i) => `<div class="rc-row ${it.on ? '' : 'off'}" data-i="${i}">
         <input type="checkbox" name="on" ${it.on ? 'checked' : ''} aria-label="Учитывать">
-        <div class="rc-name"><input type="text" autocomplete="off" style="color:var(--text,#232323);-webkit-text-fill-color:currentColor;font-size:16px" name="n" data-suggest value="${esc(it.name || it.orig)}" aria-label="Продукт">${it.orig && U.norm(it.orig) !== U.norm(it.name) ? `<small>${esc(it.orig)}</small>` : ''}${it.doubt ? '<small class="warn-text">цифры в строке не сходятся — проверьте сумму</small>' : ''}${lm[i] ? `<small class="ok-text rc-inlist">${icon('cart', 'tiny')} в «Купить»: ${esc(lm[i].name)} → куплено</small>` : ''}</div>
+        <div class="rc-name"><input type="text" autocomplete="off" style="color:var(--text,#232323);-webkit-text-fill-color:currentColor;font-size:16px" name="n" data-suggest value="${esc(it.name || it.orig)}" aria-label="Продукт">${it.orig && U.norm(it.orig) !== U.norm(it.name) ? `<details class="rc-raw"><summary>Как в чеке</summary><span class="small" style="overflow-wrap:anywhere">${esc(it.orig)}</span></details>` : ''}${it.doubt ? '<small class="warn-text">цифры в строке не сходятся — проверьте сумму</small>' : ''}${lm[i] ? `<small class="ok-text rc-inlist">${icon('cart', 'tiny')} в «Купить»: ${esc(lm[i].name)} → куплено</small>` : ''}</div>
         <div class="rc-qty"><input name="q" inputmode="decimal" value="${esc(it.qty)}" aria-label="Количество">${unitSelect(it.unit)}</div>
         <input name="p" class="rc-price" inputmode="decimal" value="${esc(money(it.total))}" aria-label="Сумма, ₽">
         <button type="button" class="icon-btn" data-act="rc-del" data-i="${i}" aria-label="Удалить строку">${icon('trash')}</button>
       </div>`).join('')}</div>`
       : `<p class="muted">Позиции распознать не получилось: попробуйте переснять ровнее и при хорошем свете. Или сохраните чек одной суммой.</p>`}
-      <button type="button" class="btn small" data-act="rc-add">${icon('plus')}<span>Добавить строку</span></button>
+      <button type="button" class="btn small" data-act="rc-add">${icon('plus')}<span>Добавить товар</span></button>
       <div class="rc-sum" id="rc-sum">${receiptSumHtml(d)}</div>
       <label class="check"><input type="checkbox" name="tolist" checked> Что было в «Купить» — отметить купленным${lm.filter(Boolean).length ? ` (${lm.filter(Boolean).length})` : ''}</label>
       <label class="check"><input type="checkbox" name="topantry" checked> Добавить в «Есть дома»</label>
       ${d.text ? `<details class="rc-raw"><summary>Распознанный текст</summary><textarea readonly rows="8">${esc(d.text)}</textarea></details>` : ''}
       <div class="form-actions wrap">
-        ${rcTarget(d) || !d.items.length ? `<button type="button" class="btn" data-act="rc-lump">Одной суммой</button>` : ''}
-        <button type="button" class="btn" data-act="close">Отмена</button>
-        <button class="btn primary" ${d.items.length ? '' : 'disabled'}>Сохранить</button>
+        ${rcTarget(d) || !d.items.length ? `<button type="button" class="btn" data-act="rc-lump">Сохранить только сумму</button>` : ''}
+        <button type="button" class="btn" data-act="close">Закрыть</button>
+        <button class="btn primary" ${d.items.length ? '' : 'disabled'}>Сохранить покупки</button>
       </div>
     </form>`;
   }
@@ -2344,7 +2344,7 @@
     'rc-history': rcHistory,
     'rc-text': () => openModal(`<form class="form" data-form="rc-text">${rcHead('Текст чека')}
       <textarea name="body" rows="10" required placeholder="Вставьте товары с ценами или строку QR"></textarea>
-      <button class="btn primary">Разобрать чек</button></form>`),
+      <button class="btn primary">Показать товары</button></form>`),
     close: () => closeModal(),
     set: (el) => { ui[el.dataset.k] = el.dataset.v; saveUI(); refresh(); },
     'toggle-staples': (el) => { ui.ignoreStaples = el.checked; saveUI(); refresh(); },
