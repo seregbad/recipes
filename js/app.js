@@ -1,7 +1,7 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
-  const APP_VERSION = 'v28';
+  const APP_VERSION = 'v29';
   const brand = $('.topbar .brand');
   if (brand) {
     const version = document.createElement('small');
@@ -476,6 +476,7 @@
           ${r.time ? `<span>${icon('clock')}${esc(r.time)}</span>` : ''}
           ${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${icon('ext')}${esc(safeHost(r.url) || 'источник')}</a>` : ''}
         </div>
+        ${recipeCost(r)}
         <div class="status-row" role="group" aria-label="Статус">
           <button class="btn ${s === 'liked' ? 'liked' : ''}" data-act="recipe-status" data-id="${esc(r.id)}" data-v="${s === 'liked' ? 'new' : 'liked'}">${icon('heart', s === 'liked' ? 'fill' : '')}<span>${s === 'liked' ? 'Понравилось' : 'Понравилось?'}</span></button>
           <button class="btn ${s === 'meh' ? 'meh' : ''}" data-act="recipe-status" data-id="${esc(r.id)}" data-v="${s === 'meh' ? 'new' : 'meh'}"><span>Не зашло</span></button>
@@ -1050,7 +1051,7 @@
     if (!bought.length) return `<div class="empty small">${q ? 'Не покупали' : 'Здесь будет история: что, сколько и когда купили'}</div>`;
     const groups = {};
     bought.forEach((s) => (groups[s.bought_on] = groups[s.bought_on] || []).push(s));
-    return `<p class="muted small">Впишите цену в поле «₽» справа, и покупка попадёт в «Расходы».</p>` + Object.keys(groups).map((d) => {
+    return `<p class="muted small">Справа впишите сумму за всё количество. Нажмите на товар, чтобы уточнить магазин и фасовку.</p>` + Object.keys(groups).map((d) => {
       const sum = groups[d].reduce((t, s) => t + priceOf(s), 0);
       return `
       <h3 class="group">${esc(U.fmtDate(d))} <small>${groups[d].length}${sum ? ' · ' + rub(sum) : ''}</small></h3>
@@ -1834,6 +1835,57 @@
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
   const monthLabel = (ym, full) => { const [y, m] = ym.split('-').map(Number); return (full ? MONTHS_FULL : MONTHS_SHORT)[m - 1] + (full && y !== new Date().getFullYear() ? ' ' + y : ''); };
 
+  const priceBook = () => Prices.history(Store.all('shopping'), priceOf);
+  const exactRub = n => n.toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₽';
+  function priceChange(now, before) {
+    const diff = Math.round((now - before) * 100) / 100;
+    if (!diff) return 'Без изменений';
+    const percent = before ? ' (' + (Math.abs(diff) * 100 / before).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + '%)' : '';
+    return (diff > 0 ? '+' : '−') + exactRub(Math.abs(diff)) + percent;
+  }
+  function recipeCost(r) {
+    if (!r.ingredients?.length) return '';
+    // Для стоимости используем точную долю, до кулинарного округления в списке.
+    const scaled = r.ingredients.map((i,n) => {
+      if (adj[r.id]?.over[n]) return effIng(r,i,n);
+      return { ...i, qty: U.qtyVal(i.qty) * scaleOf(r) };
+    });
+    const estimate = Prices.estimate(scaled, priceBook());
+    if (!estimate.count) return '';
+    const servings = baseServings(r) * scaleOf(r);
+    const partial = estimate.count !== estimate.lines.length;
+    return `<details class="small" style="margin:8px 0">
+      <summary style="cursor:pointer">${partial ? 'Учтено ' + estimate.count + ' из ' + estimate.lines.length + ' · ' : ''}<b>≈ ${exactRub(estimate.total)}</b>${servings ? ' · ' + exactRub(estimate.total / servings) + ' за порцию' : ''}</summary>
+      <p class="muted small">По последним покупкам. ${partial ? 'Ингредиенты без подходящей цены в сумму не входят.' : ''}</p>
+      <ul class="toplist">${estimate.lines.map(i => `<li><span>${esc(i.name)}${i.row ? ' <small class="muted">' + esc(U.fmtDate(i.row.day)) + '</small>' : ''}</span><b>${i.row ? exactRub(i.cost) : 'Нет цены'}</b></li>`).join('')}</ul></details>`;
+  }
+  function showPrices() {
+    const groups = [...priceBook().values()].sort((a,b) => a.name.localeCompare(b.name, 'ru'));
+    const modal = openModal(`<div class="form">${rcHead('История цен')}
+      <input type="search" placeholder="Найти продукт" aria-label="Найти продукт" id="price-find">
+      <small>Все покупки с ценой, количеством и единицей. Нажмите на продукт, чтобы сравнить магазины. У штучных товаров размер упаковки может отличаться.</small>
+      <div id="price-groups"></div></div>`);
+    const host = modal.querySelector('#price-groups');
+    const renderGroups = q => {
+      const shown = groups.filter(g => U.norm(g.name).includes(U.norm(q)));
+      host.innerHTML = shown.map((g,index) => {
+        const [last, prev] = g.rows;
+        return `<details class="card" data-index="${index}" style="margin-bottom:8px">
+          <summary style="cursor:pointer;overflow-wrap:anywhere">${esc(g.name)} · <b>${exactRub(last.rate)}/${esc(g.unit)}</b>
+          <br><small class="muted">${esc(U.fmtDate(last.day))} · ${prev ? priceChange(last.rate,prev.rate) : 'Первая покупка'}</small></summary></details>`;
+      }).join('') || '<p class="muted">Нет подходящих покупок. Проверьте количество, единицу и сумму в «Истории».</p>';
+      host.querySelectorAll('details').forEach(el => el.addEventListener('toggle', () => {
+        if (!el.open || el.dataset.loaded) return;
+        el.dataset.loaded = '1';
+        const g = shown[+el.dataset.index], shops = Prices.shops(g);
+        const row = (x, detail) => `<li><span style="overflow-wrap:anywhere">${esc(x.shop || 'Магазин не указан')}<br><small class="muted">${esc(U.fmtDate(x.day))}${detail ? ' · ' + exactRub(x.paid) + ' за ' + esc(U.fmtNum(+x.amount.toFixed(4))) + ' ' + esc(g.unit) : ''}</small></span><b>${exactRub(x.rate)}/${esc(g.unit)}</b></li>`;
+        el.insertAdjacentHTML('beforeend', `${shops.length > 1 ? `<h3>Последняя цена в каждом магазине</h3><ul class="toplist">${shops.map(x => row(x,false)).join('')}</ul>` : '<p class="muted small">Для сравнения нужны покупки в двух магазинах. Магазин можно указать в «Истории».</p>'}
+          <h3>Все покупки</h3><ul class="toplist">${g.rows.map(x => row(x,true)).join('')}</ul>`);
+      }));
+    };
+    modal.querySelector('#price-find').oninput = e => renderGroups(e.target.value);
+    renderGroups('');
+  }
   function expensesView() {
     const bought = Store.all('shopping').filter((s) => s.status === 'bought' && s.bought_on);
     const thisMonth = U.today().slice(0, 7);
@@ -1847,8 +1899,15 @@
     const inSel = bought.filter((s) => s.bought_on.slice(0, 7) === sel);
     const priced = inSel.filter((s) => priceOf(s));
     const total = byMonth[sel];
-    const prevIdx = months.indexOf(sel) - 1;
-    const prev = prevIdx >= 0 ? byMonth[months[prevIdx]] : 0;
+    const category = s => s.lump ? 'Чеки без разбивки' : catOf(s.name);
+    const cmp = Prices.compare(bought, sel, U.today(), priceOf, category);
+    const [now, prev] = cmp.totals;
+    const period = cmp.days ? 'За первые ' + cmp.days + ' дн. каждого месяца' : 'За полные месяцы';
+    const comparison = prev && now ? `<details class="small" style="margin-top:10px">
+      <summary style="cursor:pointer">Сравнение по категориям</summary>
+      <p class="muted small">${period}. ${esc(cap(monthLabel(sel,true)))} и ${esc(monthLabel(cmp.previous,true))}. Только покупки с ценой.</p>
+      <ul class="toplist">${[...cmp.cats].sort((a,b) => b[1][0] - a[1][0]).map(([c,[v,p]]) =>
+        `<li><span>${esc(c)}<br><small class="muted">${exactRub(p)} → ${exactRub(v)}</small></span><b>${priceChange(v,p)}</b></li>`).join('')}</ul></details>` : '';
     const noPrice = inSel.length - priced.length;
 
     if (!bought.some((s) => priceOf(s))) {
@@ -1862,26 +1921,27 @@
         <span class="mv">${v ? rub(v).replace(' ₽', '') : ''}</span><span class="col"><i style="height:${Math.max(h, v ? 3 : 0)}%"></i></span><span class="ml">${monthLabel(m)}</span></button>`;
     }).join('')}</div>`;
 
-    const byCat = {};
-    priced.forEach((s) => { const c = s.lump ? 'Чеки без разбивки' : catOf(s.name); byCat[c] = (byCat[c] || 0) + priceOf(s); });
-    const byShop = {};
+    const byCat = Object.create(null);
+    priced.forEach((s) => { const c = category(s); byCat[c] = (byCat[c] || 0) + priceOf(s); });
+    const byShop = Object.create(null);
     priced.forEach((s) => { if (s.shop) byShop[s.shop] = (byShop[s.shop] || 0) + priceOf(s); });
     const shopsTop = Object.entries(byShop).sort((a, b) => b[1] - a[1]);
     const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
     const maxC = cats.length ? cats[0][1] : 1;
-    const byProd = {};
+    const byProd = Object.create(null);
     priced.filter((s) => !s.lump).forEach((s) => { const n = U.norm(s.name); byProd[n] = byProd[n] || { name: s.name, sum: 0, n: 0 }; byProd[n].sum += priceOf(s); byProd[n].n++; });
     const top = Object.values(byProd).sort((a, b) => b.sum - a.sum).slice(0, 10);
 
     return `
       <div class="stats">
         <div class="stat"><small>${esc(cap(monthLabel(sel, true)))}</small><b>${rub(total)}</b>
-          ${prev ? `<small class="muted">${total >= prev ? 'больше' : 'меньше'}, чем в ${esc(monthIn(months[prevIdx]))} (${rub(prev)})</small>` : ''}</div>
+          ${prev && now ? `<small class="muted">${priceChange(now,prev)} · в ${esc(monthIn(cmp.previous))} ${rub(prev)}<br>${period}${cmp.missing[1] ? ' · раньше без цены: ' + cmp.missing[1] : ''}</small>` : '<small class="muted">Мало данных для сравнения</small>'}</div>
         <div class="stat"><small>Покупок с ценой</small><b>${priced.length} из ${inSel.length}</b>
           ${noPrice ? `<small class="muted">${noPrice} без цены: впишите в «Истории»</small>` : ''}</div>
       </div>
-      <section class="card"><h2>По месяцам</h2>${monthBars}<p class="muted small">Нажмите на месяц, чтобы посмотреть подробности.</p></section>
-      ${cats.length ? `<section class="card"><h2>По отделам в ${esc(monthIn(sel))}</h2>
+      <button class="btn" data-act="price-history" style="width:100%;margin-bottom:12px">История цен и сравнение магазинов</button>
+      <section class="card"><h2>По месяцам</h2>${monthBars}<p class="muted small">Нажмите на месяц, чтобы посмотреть подробности.</p>${comparison}</section>
+      ${cats.length ? `<section class="card"><h2>По категориям в ${esc(monthIn(sel))}</h2>
         <ul class="hbars">${cats.map(([c, v]) => `<li title="${esc(c)}: ${rub(v)}"><span class="hl">${esc(c)}</span>
           <span class="track"><i style="width:${Math.max(2, Math.round((v / maxC) * 100))}%"></i></span><b>${rub(v)}</b></li>`).join('')}</ul></section>` : ''}
       ${shopsTop.length > 1 ? `<section class="card"><h2>По магазинам в ${esc(monthIn(sel))}</h2>
@@ -1900,8 +1960,13 @@
         <label>Количество<input name="qty" inputmode="decimal" value="${esc(s.qty || '')}"></label>
         <label>Единица${unitSelect(s.unit)}</label>
         ${bought ? `<label>Дата покупки<input name="bought_on" type="date" value="${esc(s.bought_on || '')}"></label>
-        <label>Цена, ₽<input name="price" inputmode="decimal" value="${esc(s.price || '')}"></label>` : ''}
+        <label>Сумма, ₽<input name="price" inputmode="decimal" value="${esc(s.price || '')}"></label>` : ''}
       </div>
+      ${bought ? `<label>Магазин<input name="shop" value="${esc(s.shop || '')}" placeholder="Необязательно"></label>
+      ${s.lump ? '' : `<details ${s.packQty ? 'open' : ''}><summary style="cursor:pointer">Фасовка для расчёта цены</summary>
+      <small>Для штучных товаров. Например, если купили две пачки по 450 г, укажите здесь 450 г.</small>
+      <div class="grid2"><label>В одной упаковке<input name="packQty" inputmode="decimal" value="${esc(s.packQty || '')}" placeholder="Необязательно"></label>
+      <label>Единица<select name="packUnit">${['г','кг','мл','л','шт'].map(u => `<option ${s.packUnit === u ? 'selected' : ''}>${u}</option>`).join('')}</select></label></div></details>`}` : ''}
       <label>Заметка<input name="note" value="${esc(s.note || '')}"></label>
       <div class="form-actions"><button type="button" class="btn" data-act="close">Отмена</button><button class="btn primary">Сохранить</button></div>
     </form>`;
@@ -2996,6 +3061,7 @@
       if (await confirmBox(`Удалить «${c.name}» из справочника?`)) await Store.remove('custom_ingredients', c.id);
     },
 
+    'price-history': showPrices,
     'shop-buy': el => {
       const id = el.dataset.id;
       if (basket.has(id)) basket.delete(id); else basket.add(id);
@@ -3251,6 +3317,9 @@
     'shop-edit': async (f) => {
       const fd = Object.fromEntries(new FormData(f));
       const s = Store.get('shopping', fd.id);
+      if (fd.packQty?.trim() && (!(U.qtyNum(fd.packQty) > 0) || !Prices.canPack(fd.unit))) {
+        return toast('Проверьте фасовку. Укажите количество в одной упаковке и выберите штучную единицу покупки.');
+      }
       await Store.save('shopping', { ...s, ...fd, name: fd.name.trim() });
       closeModal();
     },
