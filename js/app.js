@@ -1,7 +1,7 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
-  const APP_VERSION = 'v24';
+  const APP_VERSION = 'v25';
   const brand = $('.topbar .brand');
   if (brand) {
     const version = document.createElement('small');
@@ -1153,7 +1153,22 @@
       .replace(/(\d)\s*[хx×]\s*(?=\d)/g, '$1 ')
       .replace(/\s+/g, ' ').trim();
   }
+  // Сокращения имеют смысл только рядом с типом продукта.
   function rcKnownLabel(clean) {
+    const curd = /^(?:сырок|сырки)(?=\s|[.,/-]|тв|гл)/.test(clean);
+    if (curd && /(?:плавл|плавлен)/.test(clean)) return 'сыр плавленый';
+    if (curd && /(?:^|[\s.,/-]|сырок|сырки)тв(?:ор|[\s.,/-]|$)/.test(clean)) return 'сырок творожный';
+    if (curd && /(?:^|[\s.,/-])гл(?:[\s.,/-]|$)/.test(clean)) return 'сырок глазированный';
+    if (/^масло[\s.]+слив(?:[.\s,]|$)/.test(clean)) return 'масло сливочное';
+    if (/^сыр\s/.test(clean) && /\sтвор(?:[.\s]|$)/.test(clean) && !/зелень/.test(clean)) return 'творожный сыр';
+    if (/^шампиньон/.test(clean) && /марин/.test(clean)) return 'шампиньоны маринованные';
+    if (/^пакет(?:ики|ы)?\s+д(?:ля\s+|[/]\s*)льда/.test(clean)) return 'пакеты для льда';
+    if (/^напиток\s/.test(clean) && /рассольн/.test(clean) && /огуречн/.test(clean)) return 'огуречный рассол';
+    if (/^(?:д\s*\/\s*п|детск[а-я]*\s+питание)\s+пюре/.test(clean) && /говяд/.test(clean)) {
+      if (/печен/.test(clean)) return 'пюре детское с говядиной и печенью';
+      if (/язык/.test(clean)) return 'пюре детское с говяжьим языком';
+      return 'пюре детское мясное';
+    }
     const s = clean.replace(/[\s.,/-]/g, '');
     if (/^(?:сырок|сырки|сыркитвор|сыр[.]?глаз)/.test(s) && /глаз/.test(s) && !s.startsWith('сырокопч')) return 'сырок глазированный';
     if (/^перепел[а-я]*яйц|^яйц[ао]перепел/.test(s)) return 'яйца перепелиные';
@@ -1216,9 +1231,25 @@
   }
   // что подставить в строку чека: запомненное название или продукт справочника.
   // Если раньше строку назвали общо («свинина»), а в справочнике есть точнее («свинина лопатка») — берём точное.
+  // Исправляем только известные результаты старого автоподбора, сохраняя свои названия.
+  function rcPreviousGuess(orig, name) {
+    const product = rcKnownLabel(rcCleanLabel(orig));
+    if (!product) return '';
+    const old = U.norm(name);
+    if (product === 'сырок творожный' && /^сырок (?:вкуснот[еэ]+во |тв )?прем(?:иум)?(?: ванил[а-я]*)?$/.test(old)) return product;
+    const previous = {
+      'масло сливочное': 'слива',
+      'творожный сыр': 'сыр',
+      'шампиньоны маринованные': 'шампиньоны',
+      'пакеты для льда': 'пакеты',
+      'огуречный рассол': 'фэг рассольный огуречный'
+    };
+    if (previous[product] === old || (product.startsWith('пюре детское') && /^пюре баб(?:ушкино)? лукошко$/.test(old))) return product;
+    return '';
+  }
   function rcName(orig, cat, vocab) {
     const product = rcProduct(orig, cat, vocab), learned = rcLookup(orig);
-    if (!learned?.name?.trim() || rcKey(learned.name) === rcKey(orig) ||
+    if (!learned?.name?.trim() || rcPreviousGuess(orig, learned.name) || rcKey(learned.name) === rcKey(orig) ||
         (rcKnownLabel(rcCleanLabel(orig)) && rcKnownLabel(rcCleanLabel(learned.name)) === product)) return product?.trim() || orig;
     const inCat = cat.some((c) => c.name === product);
     return inCat && U.sameIng(learned.name, product) && U.stems(product).length > U.stems(learned.name).length ? product : learned.name;
@@ -1519,7 +1550,7 @@
   function receiptForm(d) {
     // Восстановить пустые названия перед отрисовкой, включая старые черновики.
     for (const item of d.items) {
-      if (!String(item.name || '').trim() && item.orig) item.name = item.orig;
+      if (item.orig) item.name = rcPreviousGuess(item.orig, item.name || '') || (item.name?.trim() ? item.name : item.orig);
     }
     const qr = d.qr;
     const date = d.date || (qr && qr.date) || U.today();
@@ -2458,7 +2489,7 @@
       for (const it of d.items) {
         if (!it.orig) continue;
         const candidate = rcProduct(it.orig, cat, words);
-        if (!it.name || rcKey(it.name) === rcKey(it.orig) || rcKnownLabel(rcCleanLabel(it.name)) === candidate ||
+        if (!it.name || rcPreviousGuess(it.orig, it.name) || rcKey(it.name) === rcKey(it.orig) || rcKnownLabel(rcCleanLabel(it.name)) === candidate ||
             (rcCleanLabel(it.name) !== U.norm(it.name) && rcProduct(it.name, cat, words) === candidate)) {
           it.name = candidate || it.orig;
         }
