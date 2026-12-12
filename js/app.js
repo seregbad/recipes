@@ -1,7 +1,7 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
-  const APP_VERSION = 'v29';
+  const APP_VERSION = 'v30';
   const brand = $('.topbar .brand');
   if (brand) {
     const version = document.createElement('small');
@@ -65,7 +65,7 @@
   const UI_KEY = 'nasha-kuhnya:ui';
   const ui = Object.assign({
     rq: '', rStatus: 'all', rCat: '',
-    matchMode: 'home', matchExtra: [], ignoreStaples: true,
+    matchChoice: 'all', matchMode: 'home', matchExtra: [], ignoreStaples: true,
     prodTab: 'home', prodQ: '',
     shopTab: 'todo', shopQ: '',
     presOwner: 'family', presKind: 'all',
@@ -706,19 +706,102 @@
   // =====================================================================
   // ПОДБОР (п.5)
   // =====================================================================
+  const matchChoices = [
+    ['all', 'Обычный подбор'], ['quick', 'Быстро поужинать · до 30 мин'],
+    ['ready', 'Без похода в магазин'], ['few', 'Докупить 1–2 продукта'],
+    ['old', 'Давно не готовили'], ['random', 'Удиви меня'], ['cheap', 'Бюджетный ужин'],
+  ];
+  let surpriseId = '', previousSurprise = '';
+  function cookingMinutes(value) {
+    const s = String(value || '').toLowerCase().trim().replace(/,/g, '.').replace(/(\d+(?:\.\d+)?)\s*[-–—]\s*(?=\d)/g, '');
+    const clock = s.match(/^(\d+):([0-5]\d)$/);
+    if (clock) return +clock[1] * 60 + +clock[2];
+    if (/^\d+$/.test(s)) return Number(s);
+    if (/дн|сут|ночь/.test(s)) return 0;
+    const parts = [...s.matchAll(/(\d+(?:\.\d+)?)\s*(час[а-я]*|ч|мин[а-я]*|м|h)/g)];
+    return parts.reduce((m,p) => m + Number(p[1]) * (/^[чh]/.test(p[2]) ? 60 : 1), 0);
+  }
+  function matchPlan(r, extra) {
+    const need = new Map(), missing = [];
+    let total = 0, uncertain = false;
+    for (const [n,i] of (r.ingredients || []).entries()) {
+      if (ui.ignoreStaples && (U.isStaple(ingLabel(i)) || i.unit === 'по вкусу')) continue;
+      total++;
+      if (hasAmong(extra,i)) continue;
+      const e = effIng(r,i,n);
+      const stock = pantry().filter(p => hasAmong([p.name],i) && U.qtyNum(p.qty) !== 0);
+      if (stock.length) {
+        const ratios = stock.map(p => Measures.ratioHaveNeed(ingLabel(i),p.qty,p.unit,e.qty,e.unit));
+        const available = ratios.reduce((v,t) => v + (Number.isFinite(t) ? t : 0), 0);
+        if (available >= 0.99999) continue;
+        if (ratios.some(t => !Number.isFinite(t))) { uncertain = true; continue; }
+        const amount = U.qtyVal(e.qty);
+        if (amount > 0) need.set(i, U.fmtNum(Math.ceil(amount * (1 - available) * 1000 - 1e-8) / 1000));
+      }
+      missing.push(i);
+    }
+    const count = new Set(missing.map(i => U.norm(ingLabel(i)))).size;
+    return { total, have: total - missing.length, missing, need, count, uncertain };
+  }
+  function chooseMatches(rows, mode) {
+    const dinner = r => !['Завтраки','Десерты','Выпечка','Напитки','Соусы','Заготовки'].includes(r.category);
+    if (mode === 'ready') return rows.filter(x => !x.a.count);
+    if (mode === 'few') return rows.filter(x => x.a.count === 1 || x.a.count === 2);
+    if (mode === 'quick') return rows.filter(({r}) => {
+      const t = cookingMinutes(r.time);
+      return dinner(r) && t > 0 && t <= 30;
+    }).map(x => ({ ...x, detail: x.r.time }));
+    if (mode === 'old') {
+      const cutoff = U.addDays(U.today(), -30);
+      return rows.filter(({r}) => lastCooked(r) && lastCooked(r) <= cutoff)
+        .sort((a,b) => lastCooked(a.r).localeCompare(lastCooked(b.r)))
+        .map(x => ({ ...x, detail: 'Готовили ' + U.ago(lastCooked(x.r)) }));
+    }
+    if (mode === 'random' && rows.length) {
+      const easy = rows.filter(x => x.a.count <= 2);
+      const pool = easy.length ? easy : rows;
+      let pick = pool.find(x => x.r.id === surpriseId);
+      if (!pick) {
+        const choices = pool.length > 1 ? pool.filter(x => x.r.id !== previousSurprise) : pool;
+        pick = choices[Math.floor(Math.random() * choices.length)];
+        previousSurprise = '';
+      }
+      surpriseId = pick.r.id;
+      return [{ ...pick, another: pool.length > 1 }];
+    }
+    if (mode === 'cheap') {
+      const book = priceBook();
+      return rows.filter(x => dinner(x.r)).map(x => {
+        const servings = baseServings(x.r) * scaleOf(x.r);
+        if (!servings) return null;
+        const estimate = recipeEstimate(x.r,book);
+        if (!estimate.count || estimate.lines.some((line,n) => {
+          const i = x.r.ingredients[n];
+          return !line.row && !(ui.ignoreStaples && (U.isStaple(ingLabel(i)) || i.unit === 'по вкусу'));
+        })) return null;
+        const cost = estimate.total / servings;
+        return { ...x, cost, detail: '≈ ' + exactRub(cost) + ' за порцию' +
+          (estimate.count < estimate.lines.length ? ' · без части базовых продуктов' : '') };
+      }).filter(Boolean).sort((a,b) => a.cost - b.cost);
+    }
+    return rows;
+  }
   function viewMatch() {
     const home = pantry();
     const extra = ui.matchExtra || [];
     const modeHome = ui.matchMode === 'home';
     return `
       <div class="page-head"><h1>Что приготовить</h1></div>
+      <select aria-label="Как подобрать блюдо" data-change="matchChoice" style="width:100%;margin-bottom:10px">
+        ${matchChoices.map(([value,label]) => `<option value="${value}" ${ui.matchChoice === value ? 'selected' : ''}>${label}</option>`).join('')}
+      </select>
       <div class="seg" role="tablist">
         <button class="${modeHome ? 'on' : ''}" data-act="set" data-k="matchMode" data-v="home">Из того, что есть</button>
         <button class="${!modeHome ? 'on' : ''}" data-act="set" data-k="matchMode" data-v="with">С выбранными продуктами</button>
       </div>
       <p class="muted small">${modeHome
-        ? `Учитываем продукты из раздела <a href="#/products">«Дома»</a> (${home.length}) и добавленные ниже. Сверху рецепты, для которых меньше всего нужно докупить.`
-        : 'Выберите продукты, которые хотите использовать (например, кабачок, который скоро испортится), и увидите рецепты, где они есть.'}</p>
+        ? `Учитываем продукты из раздела <a href="#/products">«Дома»</a> (${home.length}) и добавленные ниже.`
+        : 'Покажем блюда со всеми выбранными продуктами.'}</p>
       <form class="row add-row" data-form="match-add">
         <input id="m-add" name="name" data-suggest placeholder="${modeHome ? 'Добавить продукт к имеющимся' : 'Выберите продукт'}" autocomplete="off">
         <button class="btn" type="submit">${icon('plus')}<span>Добавить</span></button>
@@ -735,31 +818,40 @@
     const recipes = Store.all('recipes').filter((r) => r.status !== 'meh');
     if (!recipes.length) return `<div class="empty small">Сначала добавьте рецепты</div>`;
     const extra = ui.matchExtra || [];
-    let rows;
-    if (ui.matchMode === 'home') {
-      const names = [...pantry().map((p) => p.name), ...extra];
-      if (!names.length) return `<div class="empty small">Отметьте, что есть дома, в разделе <a href="#/products">«Продукты»</a> или добавьте продукты выше</div>`;
-      rows = recipes.map((r) => ({ r, a: analyze(r, names) })).filter((x) => x.a.total && x.a.have > 0)
-        .sort((x, y) => x.a.missing.length - y.a.missing.length || y.a.have / y.a.total - x.a.have / x.a.total);
-    } else {
-      if (!extra.length) return `<div class="empty small">Добавьте хотя бы один продукт</div>`;
-      const names = [...pantry().map((p) => p.name), ...extra];
-      rows = recipes.filter((r) => extra.every((n) => (r.ingredients || []).some((i) => U.sameIng(n, ingLabel(i)) || U.sameIng(n, i.name))))
-        .map((r) => ({ r, a: analyze(r, names) }))
-        .sort((x, y) => x.a.missing.length - y.a.missing.length);
+    const mode = ui.matchChoice || 'all';
+    if (ui.matchMode !== 'home' && !extra.length) return '<div class="empty small">Добавьте хотя бы один продукт</div>';
+    if (mode === 'all' && ui.matchMode === 'home' && !pantry().length && !extra.length)
+      return '<div class="empty small">Добавьте продукты выше или выберите вариант подбора.</div>';
+    const home = ui.matchMode === 'home';
+    const candidates = recipes.filter(r => r.ingredients?.length && (home || extra.every(n =>
+      r.ingredients.some(i => hasAmong([n], i)))));
+    const matches = candidates.map(r => ({ r, a: matchPlan(r,extra) }))
+      .filter(x => (!home || mode !== 'all' || x.a.have > 0) && (x.a.total || !home))
+      .sort((x,y) => x.a.count - y.a.count || y.a.have / (y.a.total || 1) - x.a.have / (x.a.total || 1));
+    const rows = chooseMatches(matches,mode);
+    if (!rows.length) {
+      const hints = {
+        old: 'Нет блюд, которые готовили 30 дней назад или раньше.',
+        quick: 'Не нашлось ужинов с указанным временем до 30 минут.',
+        ready: 'Пока нет блюд из имеющихся продуктов.',
+        few: 'Нет блюд, для которых нужно докупить один или два продукта.',
+        cheap: 'Для сравнения нужны порции в рецепте и цены основных ингредиентов. Проверьте количество и фасовку в истории покупок.',
+      };
+      return `<div class="empty small">${hints[mode] || 'Подходящих рецептов не нашлось'}${mode === 'all' ? '' : '<p><button class="linklike" data-act="set" data-k="matchChoice" data-v="all">Обычный подбор</button></p>'}</div>`;
     }
-    if (!rows.length) return `<div class="empty small">Подходящих рецептов не нашлось</div>`;
-    return `<div class="mlist">${rows.map(({ r, a }) => {
+    const another = rows[0].another ? '<button class="btn small" data-act="another-dish">Другой вариант</button>' : '';
+    return `<div class="mlist">${rows.map(({ r, a, detail }) => {
       const pct = a.total ? Math.round((a.have / a.total) * 100) : 100;
       return `<div class="mrow">
         <a href="#/recipe/${encodeURIComponent(r.id)}" class="mmain">
           <b>${esc(r.title)}</b> ${r.status === 'liked' ? icon('heart', 'fill tiny') : ''}
+          ${detail ? `<small style="color:var(--ok)">${esc(detail)}</small>` : ''}
           <span class="meter wide"><i style="width:${pct}%"></i></span>
-          <small>${a.missing.length ? `не хватает: ${esc(a.missing.map(ingLabel).join(', '))}` : 'всё есть'}</small>
+          <small>${a.missing.length ? `не хватает: ${esc(a.missing.map(ingLabel).join(', '))}` : a.uncertain ? 'продукты есть · проверьте количество' : 'всё есть'}</small>
         </a>
         ${a.missing.length ? `<button class="icon-btn" title="Недостающее в покупки" aria-label="Недостающее в покупки" data-act="recipe-to-shop" data-id="${esc(r.id)}">${icon('cart')}</button>` : ''}
       </div>`;
-    }).join('')}</div>`;
+    }).join('')}</div>${another}`;
   }
 
   // =====================================================================
@@ -1843,14 +1935,17 @@
     const percent = before ? ' (' + (Math.abs(diff) * 100 / before).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + '%)' : '';
     return (diff > 0 ? '+' : '−') + exactRub(Math.abs(diff)) + percent;
   }
-  function recipeCost(r) {
-    if (!r.ingredients?.length) return '';
+  function recipeEstimate(r,book) {
     // Для стоимости используем точную долю, до кулинарного округления в списке.
     const scaled = r.ingredients.map((i,n) => {
       if (adj[r.id]?.over[n]) return effIng(r,i,n);
       return { ...i, qty: U.qtyVal(i.qty) * scaleOf(r) };
     });
-    const estimate = Prices.estimate(scaled, priceBook());
+    return Prices.estimate(scaled, book);
+  }
+  function recipeCost(r) {
+    if (!r.ingredients?.length) return '';
+    const estimate = recipeEstimate(r,priceBook());
     if (!estimate.count) return '';
     const servings = baseServings(r) * scaleOf(r);
     const partial = estimate.count !== estimate.lines.length;
@@ -2616,11 +2711,12 @@
     },
     'recipe-to-shop': async (el) => {
       const r = Store.get('recipes', el.dataset.id);
-      const a = analyze(r, [...pantry().map((p) => p.name), ...(route().name === 'match' ? ui.matchExtra || [] : [])]);
+      const a = route().name === 'match' ? matchPlan(r, ui.matchExtra || []) : analyze(r, pantry().map(p => p.name));
       const src = `r:${r.id}:${hasAdj(r) ? U.roundNice(scaleOf(r)) : ''}`;
       openPickItems(`Не хватает для «${r.title}»`, a.missing.map((i) => {
         const e = effIng(r, i, r.ingredients.indexOf(i));
-        return { name: ingLabel(i), qty: e.qty, unit: e.unit === 'по вкусу' ? '' : e.unit, note: Measures.gramHint(ingLabel(i), e.qty, e.unit), src };
+        const qty = a.need?.get(i) || e.qty;
+        return { name: ingLabel(i), qty, unit: e.unit === 'по вкусу' ? '' : e.unit, note: Measures.gramHint(ingLabel(i), qty, e.unit), src };
       }));
     },
     // один ингредиент рецепта: «есть дома» или «купить»
@@ -2993,6 +3089,7 @@
       for (const d of days) if (Store.get('menu', menuId(d))) await Store.remove('menu', menuId(d));
     },
 
+    'another-dish': () => { previousSurprise = surpriseId; surpriseId = ''; refresh(); },
     'match-del': (el) => { ui.matchExtra.splice(+el.dataset.i, 1); saveUI(); refresh(); },
     'match-clear': () => { ui.matchExtra = []; saveUI(); refresh(); },
 
