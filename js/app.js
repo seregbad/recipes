@@ -1137,7 +1137,26 @@
   // Строка чека → самый точный продукт справочника: «Свинина охл Лопатка н.к» → «свинина лопатка», «Шея свиная» → «свинина шея»,
   // «Филе цыплёнка-бройлера» → «куриное филе», «Сыр Гауда 48%» → «сыр гауда». Главное слово в чеке стоит первым или вторым,
   // поэтому продукт обязан совпасть с одним из них (иначе сырок с какао стал бы «какао»).
+  // Сначала разбираем склеенные кассовые сокращения, пока видны цифры категории.
+  function rcCleanLabel(name) {
+    return String(name || '').toLowerCase().replace(/ё/g, 'е')
+      .replace(/вкуснот[еэ]+во|простоквашино|домик\s*в\s*деревне|myllyn\s*paras|милкавита|савушкин|эпика|активиа|агуша|чудо-молоко/g, ' ')
+      .replace(/(?:^|\s)(?:лента|красная цена|каждый день|бзмж|стм)(?=\s|$)/g, ' ')
+      .replace(/(\d)\s*[хx×]\s*(?=\d)/g, '$1 ')
+      .replace(/\s+/g, ' ').trim();
+  }
+  function rcKnownLabel(clean) {
+    const s = clean.replace(/[\s.,/-]/g, '');
+    if (/^(?:сырок|сырки|сыркитвор|сыр[.]?глаз)/.test(s) && /глаз/.test(s) && !s.startsWith('сырокопч')) return 'сырок глазированный';
+    if (/^перепел[а-я]*яйц|^яйц[ао]перепел/.test(s)) return 'яйца перепелиные';
+    if (/^(?:яйц[ао](?:кур|столов|отбор|[cс][0оo123в])|курин[а-я]*яйц)/.test(s)) return 'яйцо куриное';
+    return '';
+  }
   function rcProduct(name, cat, vocab) {
+    const clean = rcCleanLabel(name);
+    const known = rcKnownLabel(clean);
+    if (known) return known;
+    name = clean || name;
     const words = productName(Receipt.fixName(name, vocab.list)).split(/[\s-]+/).filter((w) => (w.length >= 3 || /^[a-z]{2,}$/.test(w) || w === 'цб') && !RC_GENERIC.has(w));
     const ts = rcStems(words.join(' '));
     let best = null, bs = 0;
@@ -1191,7 +1210,8 @@
   // Если раньше строку назвали общо («свинина»), а в справочнике есть точнее («свинина лопатка») — берём точное.
   function rcName(orig, cat, vocab) {
     const product = rcProduct(orig, cat, vocab), learned = rcLookup(orig);
-    if (!learned?.name?.trim()) return product?.trim() || orig;
+    if (!learned?.name?.trim() || rcKey(learned.name) === rcKey(orig) ||
+        (rcKnownLabel(rcCleanLabel(orig)) && rcKnownLabel(rcCleanLabel(learned.name)) === product)) return product?.trim() || orig;
     const inCat = cat.some((c) => c.name === product);
     return inCat && U.sameIng(learned.name, product) && U.stems(product).length > U.stems(learned.name).length ? product : learned.name;
   }
@@ -1241,7 +1261,7 @@
   });
   const rcHead = title => `<div class="form-head"><h2>${title}</h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>`;
   function rcMenu(note = '') {
-    openModal(`<div class="form">${rcHead('Добавить чек · v21')}
+    openModal(`<div class="form">${rcHead('Добавить чек · v22')}
       ${note ? `<p role="alert" class="warn-text">${esc(note)}</p>` : ''}
       ${receiptDraft ? '<button class="btn" data-act="rc-resume">Продолжить черновик</button>' : ''}
       <button class="btn primary" data-act="rc-camera">${icon('camera')} Сканировать QR</button>
@@ -1496,7 +1516,7 @@
     const shops = [...new Set(['Пловдив', ...Store.all('shopping').map((s) => s.shop).filter(Boolean)])];
     const lm = rcListMatches(d.items);
     return `<form class="form receipt" data-form="receipt">
-      <div class="form-head"><h2>Проверьте чек <small class="muted small">v21</small></h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>
+      <div class="form-head"><h2>Проверьте чек <small class="muted small">v22</small></h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>
       ${d.fns ? `<p class="small ok-text">${icon('check', 'tiny')} <b>Проверено по базе ФНС</b>: ${esc(U.fmtDate(qr.date))}${qr.time ? `, ${esc(qr.time)}` : ''} · <b>${money(qr.sum)} ₽</b>. Названия, количества и цены — точные из чека.</p>`
         : d.fnsError ? `<p class="small warn-text">Запрос в ФНС не удался: ${esc(d.fnsError)}. Реквизиты остались в черновике. <button type="button" class="linklike" data-act="rc-fns">Повторить запрос</button></p>`
         : !fnsToken() && d.qrraw ? `<p class="muted small">Реквизиты чека прочитаны. Если указать токен proverkacheka.com в настройках, позиции будут подставляться точно из базы ФНС.</p>` : ''}
@@ -1517,7 +1537,7 @@
       </div>
       <datalist id="dl-shops">${shops.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
       ${d.items.length ? `<div class="rc-head"><span></span><span>Продукт</span><span>Кол-во</span><span>₽</span><span></span></div>
-      ${d.items.some(it => it.orig) ? '<button type="button" class="btn small" data-act="rc-fill">Заполнить пустые названия из чека</button>' : ''}
+      ${d.items.some(it => it.orig) ? '<button type="button" class="btn small" data-act="rc-fill">Заполнить пустые названия из чека</button><button type="button" class="btn small" data-act="rc-clean">Сократить названия</button>' : ''}
       <div class="rc-rows">${d.items.map((it, i) => `<div class="rc-row ${it.on ? '' : 'off'}" data-i="${i}">
         <input type="checkbox" name="on" ${it.on ? 'checked' : ''} aria-label="Учитывать">
         <div class="rc-name"><input type="text" autocomplete="off" style="color:var(--text,#232323);-webkit-text-fill-color:currentColor;font-size:16px" name="n" data-suggest value="${esc(it.name || it.orig)}" aria-label="Продукт">${it.orig && U.norm(it.orig) !== U.norm(it.name) ? `<small>${esc(it.orig)}</small>` : ''}${it.doubt ? '<small class="warn-text">цифры в строке не сходятся — проверьте сумму</small>' : ''}${lm[i] ? `<small class="ok-text rc-inlist">${icon('cart', 'tiny')} в «Купить»: ${esc(lm[i].name)} → куплено</small>` : ''}</div>
@@ -2140,7 +2160,7 @@
     const cloud = Store.mode === 'cloud';
     const c = (k) => Store.all(k).length;
     return `
-      <div class="page-head"><h1>Настройки</h1></div>
+      <div class="page-head"><h1>Настройки</h1><span class="muted small">Версия v22</span></div>
       <section class="card">
         <h2>Где хранятся данные</h2>
         ${cloud
@@ -2423,6 +2443,23 @@
     'ocr-engine-nn': () => {
       lsSet('kuhnya-ocr-engine', null); lsSet('kuhnya-nn-crashes', null); lsSet('kuhnya-ocr-lowmem', null);
       toast('Нейросеть снова включена'); refresh();
+    },
+    'rc-clean': (el) => {
+      const f = el.closest('form'), cat = catalog(), words = rcVocab();
+      const d = readReceiptForm(f);
+      for (const it of d.items) {
+        if (!it.orig) continue;
+        const candidate = rcProduct(it.orig, cat, words);
+        if (!it.name || rcKey(it.name) === rcKey(it.orig) || rcKnownLabel(rcCleanLabel(it.name)) === candidate ||
+            (rcCleanLabel(it.name) !== U.norm(it.name) && rcProduct(it.name, cat, words) === candidate)) {
+          it.name = candidate || it.orig;
+        }
+      }
+      rcKeepDraft();
+      const toList = f.tolist.checked, toPantry = f.topantry.checked;
+      const updated = openModal(receiptForm(d)).querySelector('form.receipt');
+      updated.tolist.checked = toList;
+      updated.topantry.checked = toPantry;
     },
     'rc-fill': (el) => {
       const f = el.closest('form');
