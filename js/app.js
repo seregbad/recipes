@@ -1,7 +1,7 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
-  const APP_VERSION = 'v26';
+  const APP_VERSION = 'v27';
   const brand = $('.topbar .brand');
   if (brand) {
     const version = document.createElement('small');
@@ -2316,6 +2316,7 @@
         <h2>Резервная копия</h2>
         <p class="muted small">Рецептов: ${c('recipes')} · дома: ${c('pantry')} · покупок: ${c('shopping')} · заготовок: ${c('preserves')} · своих ингредиентов: ${c('custom_ingredients')}</p>
         <div class="row wrap">
+          <button class="btn" data-act="history">История и автокопии</button>
           <button class="btn" data-act="export">${icon('download')}<span>Сохранить копию (.json)</span></button>
           <label class="btn">${icon('upload')}<span>Загрузить копию</span><input type="file" accept=".json,application/json" data-act-change="import" hidden></label>
           <button class="btn" data-act="seed">${icon('book')}<span>Добавить блюда из «Меню недели»</span></button>
@@ -2999,14 +3000,41 @@
       f.querySelectorAll('[data-act="shelf"]').forEach((b) => b.classList.toggle('on', b === el));
     },
 
-    export: () => {
-      const blob = new Blob([Store.exportJSON()], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `nasha-kuhnya-${U.today()}.json`;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    history: async () => {
+      const keys = (await Store.historyKeys()).reverse();
+      const names = { recipes: 'Рецепты', pantry: 'Дома', shopping: 'Покупки', preserves: 'Заготовки',
+        custom_ingredients: 'Продукты', menu: 'Меню', settings: 'Настройки' };
+      const date = t => new Date(t).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+      const logs = keys.filter(k => k.startsWith('log:'));
+      const conflicts = keys.filter(k => k.startsWith('conflict:'));
+      const days = keys.filter(k => k.startsWith('day:'));
+      const rows = await Promise.all(logs.map(k => Store.historyRead(k)));
+      const copies = await Promise.all(conflicts.map(k => Store.historyRead(k)));
+      openModal(`<div class="form"><div class="form-head"><h2>История на этом устройстве</h2>
+        <button class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>
+        ${copies.length ? '<h3>Несовпавшие изменения</h3><p class="muted small">В общей базе осталась другая версия. Здесь можно вернуть свою.</p>' : ''}
+        ${copies.map((c,i) => c ? `<button class="btn" data-act="recover" data-key="${esc(conflicts[i])}">${date(conflicts[i].slice(9,33))} · ${names[c.kind]} · ${esc(c.item.name || c.item.title || c.item.date || 'Запись')} · ${c.deletion ? 'До удаления' : 'Моя версия'}</button>` : '').join('')}
+        <h3>Автокопии</h3>
+        <p class="muted small">До 7 дней использования. Без ключа проверки чеков. Скачайте файл и выберите «Загрузить копию» в настройках. При выходе из аккаунта местные копии и история удаляются.</p>
+        <div class="row wrap">${days.map(k => `<button class="btn" data-act="downloadDay" data-key="${esc(k)}">${icon('download')} ${k.slice(4).split('-').reverse().join('.')}</button>`).join('') || 'Пока нет копий'}</div>
+        <h3>Последние действия</h3>
+        ${rows.filter(Boolean).map(r => `<div><small class="muted">${date(r.time)} · ${names[r.kind]}</small><br>${esc(r.action)} ${esc(r.title)}</div>`).join('') || 'Пока нет действий'}</div>`);
     },
+    recover: async el => {
+      const c = await Store.historyRead(el.dataset.key);
+      if (!c) return toast('Копия уже недоступна');
+      const current = Store.get(c.kind, c.item.id);
+      if (!(await confirmBox('Вернуть свою версию записи? Она заменит текущую у обоих.', 'Вернуть'))) return;
+      if (current !== Store.get(c.kind, c.item.id)) return toast('Запись обновилась. Проверьте её ещё раз.');
+      await Store.save(c.kind, { ...c.item, updated_at: current?.updated_at });
+      toast('Версия восстановлена');
+    },
+    downloadDay: async el => {
+      const copy = await Store.historyRead(el.dataset.key);
+      if (!copy) return toast('Копия уже недоступна');
+      downloadCopy(JSON.stringify(copy), el.dataset.key.slice(4));
+    },
+    export: () => downloadCopy(Store.exportJSON(), U.today()),
     logout: () => Store.logout(),
     install: async () => {
       if (!installPrompt) return;
@@ -3016,6 +3044,15 @@
       refresh();
     },
   };
+
+  function downloadCopy(json, day) {
+      const blob = new Blob([json], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `nasha-kuhnya-${day}.json`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
 
   const forms = {
     'rc-manual': rcManualSubmit,

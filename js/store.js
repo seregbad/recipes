@@ -130,12 +130,84 @@
 
   // ---------- Очередь ----------
   const opId = (op) => (op.op === 'upsert' ? op.row.id : op.id);
+  // Локальные снимки и журнал не занимают место в localStorage, где лежит очередь.
+  const archiveName = () => 'kuhnya-history-' + (Store.mode === 'local' ? 'local' : knownUser());
+  let warned = false, snapshotDay = '';
+  function warnArchive() {
+    if (!warned) problem('История на этом устройстве недоступна. Сохраните копию в настройках.');
+    warned = true;
+  }
+  function archive(key, value, limit) {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(archiveName(), 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('records');
+      req.onerror = req.onblocked = () => reject(new Error('Не удалось открыть историю'));
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction('records', value ? 'readwrite' : 'readonly');
+        const records = tx.objectStore('records');
+        let result;
+        tx.oncomplete = () => resolve(result);
+        tx.onabort = () => reject(tx.error);
+        db.close();
+        if (!value) {
+          const read = key ? records.get(key) : records.getAllKeys();
+          read.onsuccess = () => { result = read.result; };
+          return;
+        }
+        records.put(value, key);
+        const prefix = key.split(':')[0] + ':';
+        const keys = records.getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+        keys.onsuccess = () => keys.result.slice(0, -limit).forEach(k => records.delete(k));
+      };
+    });
+  }
+  Store.historyKeys = () => archive();
+  Store.historyRead = key => archive(key);
+  function snapshot() {
+    const day = U.today();
+    if (snapshotDay === day || !KINDS.some(k => Store.data[k].length) ||
+        (Store.mode === 'cloud' && (!Store.fresh || !knownUser()))) return;
+    snapshotDay = day;
+    const data = { ...Store.data, settings: Store.data.settings.filter(x => x.id !== 'settings-fns') };
+    archive('day:' + day, { app: 'nasha-kuhnya', version: 1, exported_at: new Date().toISOString(), data }, 7)
+      .catch(() => { snapshotDay = ''; warnArchive(); });
+  }
+  function logChange(kind, obj, action) {
+    if (Store.mode === 'cloud' && !knownUser()) return;
+    const title = kind === 'settings' ? '' : String(obj.name || obj.title || obj.date || '').slice(0, 80);
+    const time = new Date().toISOString();
+    archive('log:' + time + ':' + U.uuid(), { time, title, action, kind }, 100).catch(warnArchive);
+  }
+  // Разные поля объединяем. При споре за одно поле оставляем серверный вариант,
+  // а свою запись сохраняем отдельно для восстановления.
+  function equal(a, b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+    return Object.keys(a).length === Object.keys(b).length &&
+      Object.keys(a).every(k => Object.hasOwn(b, k) && equal(a[k], b[k]));
+  }
+  function mergeFields(base, mine, remote, state, root = true) {
+    const out = { ...remote };
+    for (const k of new Set([...Object.keys(base), ...Object.keys(mine)])) {
+      if (root && (k === 'updated_at' || k === 'id')) continue;
+      if (equal(base[k], mine[k]) || equal(mine[k], remote[k])) continue;
+      if (equal(base[k], remote[k])) {
+        if (Object.hasOwn(mine, k)) out[k] = mine[k]; else delete out[k];
+      } else if ([base[k], mine[k], remote[k]].every(x => x && typeof x === 'object' && !Array.isArray(x))) {
+        out[k] = mergeFields(base[k], mine[k], remote[k], state, false);
+      } else state.conflict = true;
+    }
+    return out;
+  }
   function enqueue(ops) {
     for (const op of ops) {
+      const previous = Store.pending.find(p => opId(p) === opId(op));
+      if (previous) op.base = previous.base;
       Store.pending = Store.pending.filter((p) => opId(p) !== opId(op));
       Store.pending.push(op);
     }
-    writeJSON(OUTBOX_KEY, Store.pending);
+    if (!writeJSON(OUTBOX_KEY, Store.pending)) problem('Недостаточно места. Не закрывайте приложение до синхронизации, сохраните копию.');
   }
   // поверх свежих данных с сервера накладываем то, что ещё не отправлено
   function applyPending() {
@@ -145,19 +217,91 @@
     }
   }
   const fail = (error, status) => Object.assign(new Error(error.message || String(error)), { code: error.code, details: error.details, status });
-  async function sendOps(ops) {
-    const rows = ops.filter((o) => o.op === 'upsert').map((o) => o.row);
-    for (let i = 0; i < rows.length; i += 200) {
-      const { error, status } = await Store.client.from('items').upsert(rows.slice(i, i + 200));
-      if (error) throw fail(error, status);
+  async function sendOne(op) {
+    const id = opId(op);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const read = await Store.client.from('items').select('id,kind,data,updated_at').eq('id', id);
+      if (read.error) throw fail(read.error, read.status);
+      const old = read.data[0], row = op.row;
+      const kind = row?.kind || op.kind || old?.kind;
+      const remote = old && { ...old.data, id };
+      const mine = row && { ...row.data, id };
+      if (equal(mine, remote)) return;
+      const state = { conflict: false };
+      let next = mine;
+      if (!old && !op.base && row) {
+        const insert = await Store.client.from('items').insert(row);
+        if (insert.error?.code === '23505') continue;
+        if (insert.error) throw fail(insert.error, insert.status);
+        return;
+      }
+      if (!old || !op.base || old.kind !== kind || op.stale) state.conflict = true;
+      else if (!row) state.conflict = !equal(remote, op.base);
+      else next = mergeFields(op.base, mine, remote, state);
+      if (state.conflict) {
+        if (!Store.pending.includes(op)) return;
+        const copy = mine || op.base;
+        if (copy && id !== 'settings-fns') {
+          try {
+            await archive('conflict:' + new Date().toISOString() + ':' + U.uuid(),
+              { kind, item: copy, deletion: !mine }, 30);
+          } catch {
+            warnArchive();
+            throw new TypeError('Failed to fetch: сохраните локальную копию');
+          }
+        }
+        next = remote;
+        problem('Запись изменена на другом устройстве. Оставлена общая версия.' +
+          (copy && id !== 'settings-fns' ? ' Ваша копия в настройках → История.' : ''));
+      } else {
+        const table = Store.client.from('items');
+        if (next) next.updated_at = new Date(Math.max(Date.now(), Date.parse(old.updated_at) + 1)).toISOString();
+        const payload = { ...next };
+        delete payload.id;
+        const query = next ? table.update({ data: payload, updated_at: next.updated_at }) : table.delete();
+        const result = await query.eq('id', id).eq('updated_at', old.updated_at).select('id');
+        if (result.error) throw fail(result.error, result.status);
+        if (!result.data?.length) continue;
+      }
+      const current = Store.pending.find(x => opId(x) === id);
+      if (current === op) {
+        if (next) upsertLocal(kind, next);
+        else Store.data[kind] = Store.data[kind].filter(x => x.id !== id);
+        persist();
+      } else if (current && !state.conflict) {
+        // Во время запроса пользователь успел внести ещё одну правку.
+        if (mine && next && current.row) {
+          const newer = { ...current.row.data, id };
+          const rebased = mergeFields(mine, newer, next, {});
+          delete rebased.id;
+          current.row.data = { ...rebased, updated_at: newer.updated_at };
+        }
+        current.base = next || null;
+      }
+      return;
     }
-    const ids = ops.filter((x) => x.op === 'delete').map((o) => o.id);
-    for (let i = 0; i < ids.length; i += 100) {
-      const { error, status } = await Store.client.from('items').delete().in('id', ids.slice(i, i + 100));
-      if (error) throw fail(error, status);
+    throw new TypeError('Failed to fetch: запись меняется, повторим позже');
+  }
+  async function sendOps(ops) {
+    const fresh = ops.filter(o => o.row && o.base === null);
+    let inserted = false;
+    if (fresh.length) {
+      const res = await Store.client.from('items').insert(fresh.map(o => o.row));
+      if (res.error && res.error.code !== '23505') throw fail(res.error, res.status);
+      inserted = !res.error;
+      if (inserted) for (const op of fresh) {
+        const current = Store.pending.find(x => opId(x) === op.row.id);
+        if (current && current !== op) current.base = { ...op.row.data, id: op.row.id };
+      }
+    }
+    for (const op of ops) {
+      if (inserted && fresh.includes(op)) continue;
+      await sendOne(op);
+      sent([op]);
     }
   }
-  const sent = (batch) => { Store.pending = Store.pending.filter((p) => !batch.includes(p)); writeJSON(OUTBOX_KEY, Store.pending); };
+  let revision = 0;
+  const sent = (batch) => { revision++; Store.pending = Store.pending.filter((p) => !batch.includes(p)); writeJSON(OUTBOX_KEY, Store.pending); };
 
   let flushTimer = null, backoff = 0;
   function scheduleFlush(delay) {
@@ -185,16 +329,18 @@
         } catch (e) {
           const kind = classify(e);
           if (kind !== 'bad') { setNet(kind === 'net' ? 'down' : 'auth'); retryLater(); return; }
-          // сервер не принимает что-то из пачки — шлём по одной и отбрасываем только то, что он отверг
+          // Изолируем отклонённое изменение, остальные отправляем.
           for (const op of batch) {
+            if (!Store.pending.includes(op)) continue;
             try { await sendOps([op]); } catch (err) {
               const k = classify(err);
               if (k !== 'bad') { setNet(k === 'net' ? 'down' : 'auth'); retryLater(); return; }
-              console.error('Сервер не принял изменение, оно отброшено', op, err);
               rejected++;
+              continue;
             }
             sent([op]);
           }
+          if (rejected) { retryLater(); return; }
         }
       }
       backoff = 0;
@@ -203,8 +349,7 @@
       Store._flushing = false;
       emit();
       if (rejected) {
-        problem(`База не приняла ${rejected} изменение — оно отменено`);
-        Store.loadCloud().catch(() => {});
+        problem('База не приняла часть изменений. Они остались в очереди, повторим позже.');
       }
     }
   };
@@ -216,6 +361,7 @@
       const s = await ensureSession();
       if (s === 'out') { signedOut(); throw new Error('Нужно войти заново'); }
       if (s !== 'ok') { setNet(Store.online() ? 'down' : 'offline'); throw new TypeError('Failed to fetch: нет связи с базой'); }
+      const generation = revision;
       const rows = [];
       // через посредника ответ не больше 2,5 МБ — читаем меньшими порциями
       const PAGE = PROXY ? 150 : 1000;
@@ -231,6 +377,7 @@
         setNet(kind === 'net' ? (Store.online() ? 'down' : 'offline') : kind === 'auth' ? 'auth' : Store.net);
         throw e;
       }
+      if (generation !== revision) { setTimeout(syncQuiet, 500); return; }
       const obj = {};
       KINDS.forEach((k) => (obj[k] = []));
       rows.forEach((r) => { if (obj[r.kind]) obj[r.kind].push({ ...r.data, id: r.id }); });
@@ -240,6 +387,7 @@
       fingerprint = `${rows.length}|${rows.reduce((m, r) => (String(r.updated_at || '') > m ? String(r.updated_at) : m), '')}`;
       lastFull = Date.now();
       Store.fresh = true; // данные в этой сессии уже сверены с базой
+      snapshot();
       markSynced();
       Store.net = 'ok';
       emit();
@@ -316,6 +464,7 @@
       Store.mode = 'local';
       setAll(readJSON(LOCAL_KEY));
       Store.fresh = true;
+      snapshot();
       return { needLogin: false };
     }
     Store.mode = 'cloud';
@@ -353,6 +502,7 @@
   Store.logout = async () => {
     if (Store.pending.length && !confirm(`Есть неотправленные изменения (${Store.pending.length}). Если выйти, они пропадут. Выйти?`)) return;
     if (Store.client) await Promise.race([Store.client.auth.signOut().catch(() => {}), new Promise((r) => setTimeout(r, 4000))]);
+    try { indexedDB.deleteDatabase(archiveName()); } catch {}
     [CACHE_KEY, OUTBOX_KEY, USER_KEY].forEach((k) => localStorage.removeItem(k));
     // ключ входа supabase-js хранит сам; если сеть не ответила, убираем его вручную
     Object.keys(localStorage).filter((k) => /^sb-.*-auth-token/.test(k)).forEach((k) => localStorage.removeItem(k));
@@ -365,6 +515,7 @@
     if (PROXY) { Store._channel = 'off'; Store.realtime = 'OFF'; } else Store._channel = Store.client
       .channel('items-changes')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, (payload) => {
+        revision++;
         if (payload.eventType === 'DELETE') {
           const id = payload.old && payload.old.id;
           KINDS.forEach((k) => (Store.data[k] = Store.data[k].filter((x) => x.id !== id)));
@@ -412,13 +563,17 @@
     const item = { ...obj };
     if (!item.id) { item.id = U.uuid(); item.created_at = new Date().toISOString(); }
     item.updated_at = new Date().toISOString();
+    const base = Store.get(kind, item.id) || null;
+    snapshot();
+    logChange(kind, item, base ? 'Изменено' : 'Добавлено');
     upsertLocal(kind, item);
     if (Store.mode === 'cloud') {
       const { id, ...data } = item;
-      enqueue([{ op: 'upsert', row: { id, kind, data, updated_at: item.updated_at } }]);
+      enqueue([{ op: 'upsert', base, stale: !!(base && obj.updated_at && obj.updated_at !== base.updated_at), row: { id, kind, data, updated_at: item.updated_at } }]);
       scheduleFlush(0);
     }
     persist();
+    snapshot();
     emit();
     return item;
   };
@@ -426,19 +581,27 @@
   Store.saveMany = async (kind, objs) => {
     const now = new Date().toISOString();
     const items = objs.map((o) => ({ ...o, id: o.id || U.uuid(), created_at: o.created_at || now, updated_at: now }));
+    snapshot();
+    const bases = items.map(it => Store.get(kind, it.id) || null);
+    if (items.length) logChange(kind, items.length === 1 ? items[0] : {}, 'Сохранено — ' + items.length);
     items.forEach((it) => upsertLocal(kind, it));
     if (Store.mode === 'cloud') {
-      enqueue(items.map(({ id, ...data }) => ({ op: 'upsert', row: { id, kind, data, updated_at: now } })));
+      enqueue(items.map(({ id, ...data }, i) => ({ op: 'upsert', base: bases[i], row: { id, kind, data, updated_at: now } })));
       scheduleFlush(0);
     }
     persist();
+    snapshot();
     emit();
     return items;
   };
 
   Store.remove = async (kind, id) => {
+    const base = Store.get(kind, id);
+    if (!base) return;
+    snapshot();
+    logChange(kind, base, 'Удалено');
     Store.data[kind] = Store.data[kind].filter((x) => x.id !== id);
-    if (Store.mode === 'cloud') { enqueue([{ op: 'delete', id }]); scheduleFlush(0); }
+    if (Store.mode === 'cloud') { enqueue([{ op: 'delete', id, kind, base }]); scheduleFlush(0); }
     persist();
     emit();
   };
