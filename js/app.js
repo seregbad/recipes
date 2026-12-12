@@ -1,7 +1,7 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
-  const APP_VERSION = 'v27';
+  const APP_VERSION = 'v28';
   const brand = $('.topbar .brand');
   if (brand) {
     const version = document.createElement('small');
@@ -984,9 +984,41 @@
     return Object.values(freq).sort((a, b) => b.c - a.c).slice(0, 10);
   }
 
+  // Галочки относятся к текущему походу в магазин на этом телефоне.
+  const basketKey = 'kuhnya-shopping-marks';
+  const basket = new Set();
+  try {
+    const saved = JSON.parse(localStorage.getItem(basketKey) || '[]');
+    if (Array.isArray(saved)) saved.forEach(id => basket.add(id));
+  } catch {}
+  function keepMarks() {
+    lsSet(basketKey, JSON.stringify([...basket]));
+  }
+  function basketLabel(count, total) {
+    return count ? 'Подтвердить покупки (' + count + ')' : 'Отметить всё (' + total + ')';
+  }
+  function paintBasket() {
+    const buttons = [...document.querySelectorAll('[data-act="shop-buy"]')];
+    let count = 0;
+    for (const button of buttons) {
+      const marked = basket.has(button.dataset.id);
+      if (marked) count++;
+      button.classList.toggle('done', marked);
+      button.setAttribute('aria-pressed', String(marked));
+    }
+    const confirm = document.querySelector('[data-act="shop-buy-all"]');
+    if (confirm) {
+      confirm.classList.toggle('primary', count > 0);
+      confirm.querySelector('span').textContent = basketLabel(count, buttons.length);
+    }
+    const clear = document.querySelector('[data-act="shop-clear"]');
+    if (clear) clear.style.display = count ? '' : 'none';
+    keepMarks();
+  }
   function shopTodo() {
     const todo = Store.all('shopping').filter((s) => s.status !== 'bought')
       .sort((a, b) => catOf(a.name).localeCompare(catOf(b.name), 'ru') || a.name.localeCompare(b.name, 'ru'));
+    const marked = todo.filter(s => basket.has(s.id)).length;
     const fr = frequent();
     const freqHtml = fr.length ? `<div class="freq"><small class="muted">Часто покупаем:</small> ${fr.map((f) =>
       `<button class="chip" data-act="shop-again" data-n="${esc(f.name)}" data-q="${esc(f.qty || '')}" data-u="${esc(f.unit || '')}">+ ${esc(f.name)}</button>`).join('')}</div>` : '';
@@ -996,7 +1028,7 @@
       const c = catOf(s.name);
       const head = c !== lastCat ? `<li class="group">${esc((lastCat = c))}</li>` : '';
       return `${head}<li>
-        <button class="checkbox" data-act="shop-buy" data-id="${esc(s.id)}" aria-label="Купили">${icon('check')}</button>
+        <button class="checkbox ${basket.has(s.id) ? 'done' : ''}" data-act="shop-buy" data-id="${esc(s.id)}" aria-label="В корзине: ${esc(s.name)}" aria-pressed="${basket.has(s.id)}">${icon('check')}</button>
         <button class="pname" data-act="shop-edit" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc([U.fmtQty(s.qty, s.unit), s.note].filter(Boolean).join(' · '))}</small></button>
         ${qtyStepper('shopping', s)}
         <button class="icon-btn" aria-label="Удалить" data-act="shop-del" data-id="${esc(s.id)}">${icon('trash')}</button>
@@ -1004,7 +1036,8 @@
     }).join('')}</ul>
     <div class="row wrap shop-actions">
       <button class="btn grow" data-act="shop-share">${icon('share')}<span>Отправить список</span></button>
-      <button class="btn grow" data-act="shop-buy-all">${icon('check')}<span>Купили всё (${todo.length})</span></button>
+      <button class="btn grow ${marked ? 'primary' : ''}" data-act="shop-buy-all">${icon('check')}<span>${basketLabel(marked, todo.length)}</span></button>
+      <button class="linklike" style="display:${marked ? '' : 'none'}" data-act="shop-clear">Снять отметки</button>
       ${hook('shoppingActions')}
     </div>
     ${freqHtml}`;
@@ -1091,13 +1124,11 @@
     const cur = Store.get('settings', RC_NAMES_ID) || { id: RC_NAMES_ID, map: {} };
     const map = { ...cur.map };
     let changed = false;
-    const cat = catalog(), vocab = rcVocab();
     for (const r of rows) {
       const k = rcKey(r.orig);
-      // Не закрепляем автоматическую догадку как выбор человека.
-      if (r.name === rcProduct(r.orig, cat, vocab) && !map[k]) continue;
-      if (k.length < 4 || !r.name || (map[k] && map[k].name === r.name)) continue;
-      map[k] = { name: r.name, manual: r.name !== rcProduct(r.orig, cat, vocab) };
+      // В общий словарь попадают только явные правки человека.
+      if (!r.edited || k.length < 4 || !r.name || (map[k]?.manual && map[k].name === r.name)) continue;
+      map[k] = { name: r.name, manual: true };
       changed = true;
     }
     const keys = Object.keys(map);
@@ -1393,10 +1424,11 @@
       <button class="btn primary" data-act="rc-camera">${icon('camera')} Сканировать QR-код</button>
       <small>Наведите камеру на квадратный код внизу чека.</small>
       <label class="btn">Выбрать фото с QR-кодом<input type="file" accept="image/*" data-act-change="rc-photo" hidden></label>
+      <button class="btn" data-act="rc-import">Из файла или почты</button>
       <details><summary style="cursor:pointer;padding:8px 0">Другие способы</summary><div class="form">
       <label class="btn">Прочитать чек по фото без QR-кода<input type="file" accept="image/*" ${IS_IOS ? '' : 'multiple'} data-act-change="receipt" hidden></label>
       <button class="btn" data-act="rc-manual">Ввести цифры с чека</button>
-      <button class="btn" data-act="rc-text">Вставить текст чека</button>
+
       </div></details>
       <button class="btn" data-act="rc-history">Сохранённые чеки</button>
       <small>Фото остаётся на устройстве. Для проверки реквизиты чека отправляются в proverkacheka.com. ${fnsToken() ? '' : 'Для загрузки товаров нужен токен в настройках.'}</small>
@@ -1460,13 +1492,26 @@
       stamp: { date: f.day.value, time: f.clock.value }, total });
     return rcFetchByQr(Receipt.parseQR(raw));
   }
+  function rcImport(result) {
+    if (result.qr?.refund) return rcMenu('Это возврат. Его нельзя записать как покупку.');
+    if (result.items.length) return openReceiptScan([], result);
+    if (result.qr) return rcFetchByQr(result.qr);
+    throw Error('Не нашёл товары или QR. Вставьте строки с ценами или выберите другое вложение.');
+  }
   function rcPaste(f) {
-    const text = f.body.value.trim();
-    const qr = /^t=\d/i.test(text) && !/\s/.test(text) && Receipt.parseQR(text);
-    if (qr && !text.includes('\n')) return rcFetchByQr(qr);
-    const p = Receipt.parseText(text);
-    if (!p.items.length) return toast('Не нашёл товары. Вставьте строки с ценами.');
-    return openReceiptScan([], { ...p, text, qr: null, info: {}, qrraw: '', ocrTotal: p.total });
+    try { return rcImport(ReceiptFiles.parse(f.body.value)); }
+    catch (e) { toast(e.message, 'err'); }
+  }
+  async function rcFile(file) {
+    openModal(`<div class="form" id="rc-import">${rcHead('Читаю файл…')}<small>Письмо и вложения остаются на устройстве.</small></div>`);
+    const panel = $('#rc-import');
+    const active = () => panel.isConnected && $('#modal').open;
+    try {
+      const result = await ReceiptFiles.read(file);
+      if (active()) await rcImport(result);
+    } catch (e) {
+      if (active()) rcMenu(e.name === 'Error' ? e.message : 'Не удалось прочитать файл. Попробуйте вставить текст письма.');
+    }
   }
   function rcHistory() {
     const groups = new Map();
@@ -1637,13 +1682,24 @@
   function receiptForm(d) {
     // Восстановить пустые названия перед отрисовкой, включая старые черновики.
     for (const item of d.items) {
-      if (item.orig) item.name = rcPreviousGuess(item.orig, item.name || '') || (item.name?.trim() ? item.name : item.orig);
+      if (item.orig && !item.edited && !rcLookup(item.orig)?.manual) item.name = rcPreviousGuess(item.orig, item.name || '') || (item.name?.trim() ? item.name : item.orig);
     }
     const qr = d.qr;
     const date = d.date || (qr && qr.date) || U.today();
     const lastShop = (Store.all('shopping').filter((s) => s.shop).sort((a, b) => String(b.bought_on).localeCompare(String(a.bought_on)))[0] || {}).shop || '';
     const shops = [...new Set(['Пловдив', ...Store.all('shopping').map((s) => s.shop).filter(Boolean)])];
     const lm = rcListMatches(d.items);
+    const known = new Set(catalog().map(c => U.norm(c.name)));
+    const review = d.items.map(it => {
+      if (!it.on) return '';
+      if (!num2(it.total) || it.doubt || it.fixed) return 'Проверьте сумму';
+      if (!it.orig || it.edited || rcLookup(it.orig)?.manual) return '';
+      const name = U.norm(it.name);
+      const clean = rcCleanLabel(it.orig);
+      if (name && (rcKnownLabel(clean) === name || (known.has(name) && (clean === name || clean.includes(name))))) return '';
+      return 'Проверьте название';
+    });
+    const checkCount = review.filter(Boolean).length;
     return `<form class="form receipt" data-form="receipt">
       <div class="form-head"><h2>Проверьте чек <small class="muted small">${APP_VERSION}</small></h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>
       ${d.fns ? `<p class="small ok-text">${icon('check', 'tiny')} <b>Чек найден</b>: ${esc(U.fmtDate(qr.date))}${qr.time ? `, ${esc(qr.time)}` : ''} · <b>${money(qr.sum)} ₽</b>. Проверьте товары и нажмите «Сохранить покупки».</p>`
@@ -1664,9 +1720,10 @@
       <datalist id="dl-shops">${shops.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
       ${d.items.length ? `<div class="rc-head"><span></span><span>Продукт</span><span>Кол-во</span><span>₽</span><span></span></div>
       ${d.items.some(it => it.orig) ? '<button type="button" class="btn small" data-act="rc-fill">Заполнить пропуски</button><button type="button" class="btn small" data-act="rc-clean">Упростить названия</button>' : ''}
-      <div class="rc-rows">${d.items.map((it, i) => `<div class="rc-row ${it.on ? '' : 'off'}" data-i="${i}">
+      ${checkCount && checkCount < d.items.length ? `<button type="button" class="linklike" data-act="rc-review" aria-pressed="false" data-count="${checkCount}">Только требующие проверки (${checkCount})</button>` : ''}
+      <div class="rc-rows">${d.items.map((it, i) => `<div data-review="${review[i] ? '1' : '0'}" class="rc-row ${it.on ? '' : 'off'}" data-i="${i}">
         <input type="checkbox" name="on" ${it.on ? 'checked' : ''} aria-label="Учитывать">
-        <div class="rc-name"><input type="text" autocomplete="off" style="color:var(--text,#232323);-webkit-text-fill-color:currentColor;font-size:16px" name="n" data-suggest value="${esc(it.name || it.orig)}" aria-label="Продукт">${it.orig && U.norm(it.orig) !== U.norm(it.name) ? `<details class="rc-raw"><summary>Как в чеке</summary><span class="small" style="overflow-wrap:anywhere">${esc(it.orig)}</span></details>` : ''}${it.doubt ? '<small class="warn-text">цифры в строке не сходятся — проверьте сумму</small>' : ''}${lm[i] ? `<small class="ok-text rc-inlist">${icon('cart', 'tiny')} в «Купить»: ${esc(lm[i].name)} → куплено</small>` : ''}</div>
+        <div class="rc-name"><input type="text" autocomplete="off" style="color:var(--text,#232323);-webkit-text-fill-color:currentColor;font-size:16px" name="n" data-suggest value="${esc(it.name || it.orig)}" aria-label="Продукт">${it.orig && U.norm(it.orig) !== U.norm(it.name) ? `<details class="rc-raw"><summary>Как в чеке</summary><span class="small" style="overflow-wrap:anywhere">${esc(it.orig)}</span></details>` : ''}${review[i] && !it.doubt ? `<small class="warn-text">${review[i]}</small>` : ''}${it.doubt ? '<small class="warn-text">цифры в строке не сходятся — проверьте сумму</small>' : ''}${lm[i] ? `<small class="ok-text rc-inlist">${icon('cart', 'tiny')} в «Купить»: ${esc(lm[i].name)} → куплено</small>` : ''}</div>
         <div class="rc-qty"><input name="q" inputmode="decimal" value="${esc(it.qty)}" aria-label="Количество">${unitSelect(it.unit)}</div>
         <input name="p" class="rc-price" inputmode="decimal" value="${esc(money(it.total))}" aria-label="Сумма, ₽">
         <button type="button" class="icon-btn" data-act="rc-del" data-i="${i}" aria-label="Удалить строку">${icon('trash')}</button>
@@ -1708,7 +1765,9 @@
       const it = d.items[+row.dataset.i];
       if (!it) return;
       it.on = row.querySelector('[name="on"]').checked;
-      it.name = row.querySelector('[name="n"]').value.trim();
+      const field = row.querySelector('[name="n"]');
+      if (field.dataset.edited && field.value.trim() && field.value.trim() !== it.name) it.edited = true;
+      it.name = field.value.trim();
       it.qty = row.querySelector('[name="q"]').value.trim();
       it.unit = row.querySelector('[name="unit"]').value;
       it.total = num2(row.querySelector('[name="p"]').value);
@@ -1755,6 +1814,8 @@
       if (t) { used.add(t.id); out.push({ ...t, ...rec, name: t.name, from_list: true }); } else out.push(rec);
     });
     await Store.saveMany('shopping', out);
+    used.forEach(id => basket.delete(id));
+    keepMarks();
     if (toPantry) for (const r of rows) await addToPantry(r.name, r.unit === 'шт' && !r.qty ? '1' : r.qty, r.unit);
     await rcLearn(rows.filter((r) => r.orig)); // запоминаем, как вы назвали строки чека
     receiptDraft = null; rcKeepDraft();
@@ -2461,6 +2522,12 @@
     'rc-camera': rcLive,
     'rc-manual': rcManual,
     'rc-history': rcHistory,
+    'rc-import': () => openModal(`<div class="form">${rcHead('Чек из файла или почты')}
+      <label class="btn primary">Выбрать файл<input type="file" accept=".pdf,.eml,.txt,.htm,.html,application/pdf,message/rfc822,text/plain,text/html,image/*" data-act-change="rc-file" hidden></label>
+      <small>PDF, письмо EML, текст, HTML или фото с QR до 16 МБ. На iPhone сохраните вложение из письма в «Файлы».</small>
+      <button class="btn" data-act="rc-text">Вставить текст письма</button>
+      <small>Скопируйте сам чек с ценами. Если в письме только ссылка, сначала откройте её и скачайте чек.</small>
+      <button class="linklike" data-act="rc-menu">Назад</button></div>`),
     'rc-text': () => openModal(`<form class="form" data-form="rc-text">${rcHead('Текст чека')}
       <textarea name="body" rows="10" required placeholder="Вставьте товары с ценами или строку QR"></textarea>
       <button class="btn primary">Показать товары</button></form>`),
@@ -2507,6 +2574,13 @@
       el.closest('form').querySelectorAll(`input[type="radio"][value="${el.dataset.v}"]`).forEach((x) => { x.checked = true; });
     },
     'photo-clear': (el) => setFormPhoto(el.closest('form'), ''),
+    'rc-review': el => {
+      const filtered = el.getAttribute('aria-pressed') !== 'true';
+      el.setAttribute('aria-pressed', String(filtered));
+      const rows = el.form.querySelectorAll('.rc-row');
+      rows.forEach(row => row.style.display = filtered && row.dataset.review === '0' ? 'none' : '');
+      el.textContent = filtered ? 'Показать все (' + rows.length + ') · сохранятся все отмеченные' : 'Только требующие проверки (' + el.dataset.count + ')';
+    },
     'rc-del': (el) => {
       const f = el.closest('form');
       readReceiptForm(f);
@@ -2575,7 +2649,7 @@
       const f = el.closest('form'), cat = catalog(), words = rcVocab();
       const d = readReceiptForm(f);
       for (const it of d.items) {
-        if (!it.orig) continue;
+        if (!it.orig || it.edited || rcLookup(it.orig)?.manual) continue;
         const candidate = rcProduct(it.orig, cat, words);
         if (!it.name || rcOldAuto(it.orig, it.name, cat, words) || rcPreviousGuess(it.orig, it.name) || rcKey(it.name) === rcKey(it.orig) || rcKnownLabel(rcCleanLabel(it.name)) === candidate ||
             (rcCleanLabel(it.name) !== U.norm(it.name) && rcProduct(it.name, cat, words) === candidate)) {
@@ -2922,19 +2996,31 @@
       if (await confirmBox(`Удалить «${c.name}» из справочника?`)) await Store.remove('custom_ingredients', c.id);
     },
 
-    'shop-buy': async (el) => {
-      const s = Store.get('shopping', el.dataset.id);
-      el.classList.add('done');
-      await Store.save('shopping', { ...s, status: 'bought', bought_on: U.today() });
-      await addToPantry(s.name, s.qty, s.unit);
-      toast(`Куплено: ${s.name}`);
+    'shop-buy': el => {
+      const id = el.dataset.id;
+      if (basket.has(id)) basket.delete(id); else basket.add(id);
+      paintBasket();
     },
+    'shop-clear': () => { basket.clear(); paintBasket(); },
     'shop-buy-all': async () => {
-      const todo = Store.all('shopping').filter((s) => s.status !== 'bought');
-      if (!(await confirmBox(`Отметить купленным всё (${todo.length})?`, 'Да, купили'))) return;
-      await Store.saveMany('shopping', todo.map((s) => ({ ...s, status: 'bought', bought_on: U.today() })));
-      for (const s of todo) await addToPantry(s.name, s.qty, s.unit);
-      toast('Всё куплено и добавлено в «Есть дома»');
+      const todo = Store.all('shopping').filter(s => s.status !== 'bought');
+      const selected = todo.filter(s => basket.has(s.id));
+      if (!selected.length) {
+        todo.forEach(s => basket.add(s.id));
+        paintBasket();
+        return;
+      }
+      if (!(await confirmBox(`Перенести отмеченные товары (${selected.length}) в «Есть дома»?`, 'Подтвердить'))) return;
+      const ready = selected.filter(s => {
+        const now = Store.get('shopping', s.id);
+        return now && now.status !== 'bought' && now.updated_at === s.updated_at && basket.has(s.id);
+      });
+      if (!ready.length) return toast('Список изменился. Проверьте покупки.');
+      await Store.saveMany('shopping', ready.map(s => ({ ...s, status: 'bought', bought_on: U.today() })));
+      ready.forEach(s => basket.delete(s.id));
+      keepMarks();
+      for (const s of ready) await addToPantry(s.name, s.qty, s.unit);
+      toast(ready.length === selected.length ? 'Добавлено в «Есть дома»: ' + ready.length : 'Изменённые товары пропущены. Проверьте список.');
     },
     'shop-edit': (el) => openModal(shopForm(Store.get('shopping', el.dataset.id))),
     'shop-del': async (el) => { await Store.remove('shopping', el.dataset.id); },
@@ -3228,6 +3314,7 @@
     if (el.id === 'pick-q') renderPickList();
     // экран проверки чека: сумма пересчитывается на лету
     const rf = el.closest && el.closest('form.receipt');
+    if (rf && el.name === 'n') el.dataset.edited = '1';
     if (rf && receiptDraft && (el.name === 'p' || el.name === 'on')) {
       readReceiptForm(rf);
       const row = el.closest('.rc-row');
@@ -3267,6 +3354,9 @@
       const files = [...el.files];
       el.value = '';
       runOcrBench(files).catch(fail);
+    }
+    if (el.dataset.actChange === 'rc-file' && el.files.length) {
+      const file = el.files[0]; el.value = ''; rcFile(file).catch(fail);
     }
     if (el.dataset.actChange === 'rc-photo' && el.files.length) rcPhoto(el.files[0]).catch(fail);
     if (el.dataset.actChange === 'receipt' && el.files.length) {
@@ -3363,6 +3453,7 @@
     const input = sug.input, c = sug.items[i];
     if (!input || !c) return;
     input.value = c.name;
+    if (input.name === 'n') input.dataset.edited = '1';
     hideSuggest();
     // курсор сразу в количество, если оно есть рядом
     const next = input.form && input.form.elements.qty;
