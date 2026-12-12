@@ -135,6 +135,7 @@
   const fail = (e) => { console.error(e); toast('Ошибка: ' + (e && e.message ? e.message : e), 'err'); };
 
   function openModal(html) {
+    stopCamera();
     const d = $('#modal');
     d.innerHTML = `<div class="modal-inner">${html}</div>`;
     delete d.dataset.dirty;
@@ -144,6 +145,7 @@
     return d;
   }
   function closeModal() {
+    stopCamera();
     const d = $('#modal');
     if (!d.open) return;
     const rc = rcBeforeClose();
@@ -943,7 +945,7 @@
     const todo = all.filter((s) => s.status !== 'bought');
     return `
       <div class="page-head"><h1>Покупки</h1>
-        <label class="btn">${icon('camera')}<span>Чек</span><input type="file" accept="image/*" multiple data-act-change="receipt" hidden></label></div>
+        <button class="btn" data-act="rc-menu">${icon('camera')} Чек</button></div>
       ${scanCrashNote ? `<div class="card warn-card"><p class="small">${esc(scanCrashNote)}${fnsToken() ? '' : ' Надёжнее всего — токен ФНС в Настройках: тогда чек с QR-кодом берётся из базы налоговой, и тяжёлое распознавание не запускается вовсе.'}</p>
         <div class="row wrap"><button type="button" class="btn small" data-act="scan-note-ok">Понятно</button>${scanCrashReport ? '<button type="button" class="btn small" data-act="scan-report-copy">Скопировать отчёт для разработчика</button>' : ''}</div></div>` : ''}
       ${rcDraftNote()}
@@ -1222,12 +1224,116 @@
     }
     lsSet(SCAN_MARK, null); lsSet(PICK_MARK, null);
   })();
-  async function openReceiptScan(files) {
-    lsSet(PICK_MARK, null);
-    lsSet(SCAN_MARK, String(Date.now()));
-    try { await openReceiptScanInner(files); } finally { lsSet(SCAN_MARK, null); }
+  let rcCamera, rcBusy = false;
+  function stopCamera() {
+    rcCamera?.abort();
+    rcCamera = null;
   }
-  async function openReceiptScanInner(files) {
+  window.addEventListener('pagehide', stopCamera);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && rcCamera) rcMenu('Камера остановлена. Запустите сканирование снова.');
+  });
+  const rcHead = title => `<div class="form-head"><h2>${title}</h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>`;
+  function rcMenu(note = '') {
+    openModal(`<div class="form">${rcHead('Добавить чек')}
+      ${note ? `<p role="alert" class="warn-text">${esc(note)}</p>` : ''}
+      ${receiptDraft ? '<button class="btn" data-act="rc-resume">Продолжить черновик</button>' : ''}
+      <button class="btn primary" data-act="rc-camera">${icon('camera')} Сканировать QR</button>
+      <label class="btn">Выбрать фото QR<input type="file" accept="image/*" data-act-change="rc-photo" hidden></label>
+      <button class="btn" data-act="rc-manual">Ввести реквизиты покупки</button>
+      <label class="btn">Распознать текст с фото<input type="file" accept="image/*" ${IS_IOS ? '' : 'multiple'} data-act-change="receipt" hidden></label>
+      <button class="btn" data-act="rc-text">Вставить текст чека</button>
+      <button class="btn" data-act="rc-history">История чеков</button>
+      <small>Фото остаётся на устройстве. Для проверки реквизиты чека отправляются в proverkacheka.com. ${fnsToken() ? '' : 'Для загрузки товаров нужен токен в настройках.'}</small>
+    </div>`);
+  }
+  function canReplace() {
+    if (rcBusy) { toast('Дождитесь окончания обработки чека'); return false; }
+    return !receiptDraft || confirm('Заменить текущий черновик новым чеком?');
+  }
+  async function rcLookup(qr) {
+    if (!qr) return rcMenu('QR кассового чека не найден. Снимите код крупнее или введите реквизиты.');
+    if (qr.refund) return rcMenu('Это возврат. Его нельзя записать как покупку.');
+    if (!canReplace()) return rcMenu();
+    const d = { qr, qrraw: qr.raw, items: [], info: {}, text: '' };
+    receiptDraft = d;
+    rcKeepDraft();
+    const modal = openModal('<div class="form" data-keep id="rc-query">Получаю товары по реквизитам…</div>');
+    const query = $('#rc-query');
+    rcBusy = true;
+    try {
+      if (fnsToken()) await rcAskFns(d);
+      if (receiptDraft !== d) return;
+      rcKeepDraft();
+      if (modal.open && query.isConnected) openModal(receiptForm(d));
+    } finally { rcBusy = false; }
+  }
+  async function rcLive() {
+    openModal(`<div class="form">${rcHead('Наведите на QR чека')}
+      <div style="position:relative"><video playsinline muted autoplay style="display:block;width:100%;aspect-ratio:1;object-fit:cover;background:#222"></video>
+      <div style="position:absolute;inset:8%;border:3px solid white;border-radius:16px;pointer-events:none"></div></div>
+      <button class="btn" data-act="rc-menu">Другой способ</button></div>`);
+    const ctrl = rcCamera = new AbortController();
+    $('#modal').addEventListener('close', () => ctrl.abort(), { once: true, signal: ctrl.signal });
+    try {
+      const qr = await Receipt.cameraQR($('#modal video'), ctrl.signal);
+      if (!ctrl.signal.aborted) await rcLookup(qr);
+    } catch (e) {
+      if (!ctrl.signal.aborted) rcMenu(e.name === 'NotAllowedError' ? 'Нет доступа к камере. Разрешите доступ или выберите фото.' : e.message);
+    }
+  }
+  async function rcPhoto(file) {
+    openModal('<div class="form" id="rc-photo">Ищу QR на фото…</div>');
+    const panel = $('#rc-photo');
+    try {
+      const qr = await Receipt.quickQR([file]);
+      if (panel.isConnected && $('#modal').open) await rcLookup(qr);
+    } catch (e) { if (panel.isConnected && $('#modal').open) rcMenu(e.message); }
+  }
+  function rcManual() {
+    openModal(`<form class="form" data-form="rc-manual">${rcHead('Реквизиты покупки')}
+      <label>Дата<input name="day" type="date" required max="${U.today()}" value="${U.today()}"></label>
+      <label>Время<input name="clock" type="time" required></label>
+      <label>Сумма, ₽<input name="amount" required inputmode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?"></label>
+      ${['ФН','ФД','ФП (ФПД)'].map((label,i) => `<label>${label}<input name="num${i}" required inputmode="numeric" pattern="[0-9]${i ? '{1,10}' : '{16}'}"></label>`).join('')}
+      <button class="btn primary">Получить товары</button></form>`);
+  }
+  function rcManualSubmit(f) {
+    const total = Number(f.amount.value.replace(',', '.'));
+    if (!(total > 0 && total < 1e10)) return toast('Проверьте сумму');
+    const raw = Receipt.qrFromText({ fiscal: { fn: f.num0.value, fd: f.num1.value, fp: f.num2.value },
+      stamp: { date: f.day.value, time: f.clock.value }, total });
+    return rcLookup(Receipt.parseQR(raw));
+  }
+  function rcPaste(f) {
+    const text = f.body.value.trim();
+    const qr = /^t=\d/i.test(text) && !/\s/.test(text) && Receipt.parseQR(text);
+    if (qr && !text.includes('\n')) return rcLookup(qr);
+    const p = Receipt.parseText(text);
+    if (!p.items.length) return toast('Не нашёл товары. Вставьте строки с ценами.');
+    return openReceiptScan([], { ...p, text, qr: null, info: {}, qrraw: '', ocrTotal: p.total });
+  }
+  function rcHistory() {
+    const groups = new Map();
+    for (const s of Store.all('shopping').filter(s => s.status === 'bought' && s.receipt)
+      .sort((a,b) => String(b.bought_on).localeCompare(String(a.bought_on)))) {
+      if (!groups.has(s.receipt)) groups.set(s.receipt, []);
+      groups.get(s.receipt).push(s);
+    }
+    openModal(`<div class="form">${rcHead('История чеков')}
+      ${[...groups.values()].map(rows => `<details><summary>${esc(rows[0].bought_on)} · ${esc(rows[0].shop || 'Чек')} · ${money(rows.reduce((sum,r) => sum + num2(r.price),0))} ₽</summary>
+      ${rows.map(r => `<p>${esc(r.name)} · ${esc(r.price)} ₽</p>`).join('')}</details>`).join('') || 'Сохранённых чеков пока нет.'}</div>`);
+  }
+
+  async function openReceiptScan(files, pasted) {
+    lsSet(PICK_MARK, null);
+    if (!canReplace()) return;
+    if (IS_IOS && files.length > 1) return rcMenu('На iPhone выберите одно фото чека.');
+    rcBusy = true;
+    if (!pasted) lsSet(SCAN_MARK, String(Date.now()));
+    try { await openReceiptScanInner(files, pasted); } finally { rcBusy = false; lsSet(SCAN_MARK, null); }
+  }
+  async function openReceiptScanInner(files, pasted) {
     const id = ++receiptScanId;
     const setStage = (text, p) => {
       if (id !== receiptScanId || !$('#modal').open) return;
@@ -1242,29 +1348,7 @@
       <p class="muted small">Всё распознаётся прямо на устройстве, фото никуда не отправляется. В первый раз загрузится модель распознавания (около 20 МБ, лучше по Wi-Fi), дальше она берётся из памяти и работает без интернета. Обычно 10–30 секунд.</p>
     </div>`);
     try {
-      // Есть токен ФНС: сначала только QR-код (это быстро и почти не требует памяти) и чек из базы налоговой.
-      // Тяжёлое распознавание нейросетью запускается, только если так не получилось.
-      let fnsFail = '';
-      if (fnsToken()) {
-        setStage('Ищу QR-код…', 0.05);
-        const qr = await Receipt.quickQR(files).catch(() => null);
-        if (id !== receiptScanId || !$('#modal').open) return;
-        if (qr) {
-          setStage('Беру чек из базы ФНС…', 0.5);
-          const d = { qr, qrraw: qr.raw, items: [], info: {}, text: '' };
-          await rcAskFns(d);
-          if (id !== receiptScanId || !$('#modal').open) return;
-          if (d.fns) {
-            receiptDraft = d;
-            rcKeepDraft();
-            openModal(receiptForm(receiptDraft));
-            return;
-          }
-          fnsFail = d.fnsError || 'нет ответа';
-          setStage(`ФНС не дала чек (${fnsFail}), распознаю фото…`, 0.1);
-        }
-      }
-      const res = await Receipt.scan(files, ({ stage, p }) => {
+      const res = pasted || await Receipt.scan(files, ({ stage, p }) => {
         if (stage === 'qr') setStage('Ищу QR-код…', 0.05);
         else if (stage === 'prep') setStage('Готовлю фото…', 0.1);
         else if (stage === 'load') setStage(`Загружаю распознавание… ${Math.round(p * 100)}%`, 0.1 + p * 0.2);
@@ -1296,8 +1380,7 @@
       receiptDraft.qrraw = res.qrraw;
       rcKeepDraft();
       // есть токен и реквизиты — берём точные данные из ФНС
-      if (fnsFail) receiptDraft.fnsError = fnsFail; // уже спрашивали — второй раз не тратим запрос
-      else if (fnsToken() && res.qrraw) {
+      if (fnsToken() && res.qrraw) {
         setStage('Сверяю с базой ФНС…', 0.98);
         await rcAskFns(receiptDraft);
         if (id !== receiptScanId || !$('#modal').open) return;
@@ -1405,7 +1488,7 @@
     return `<form class="form receipt" data-form="receipt">
       <div class="form-head"><h2>Проверьте чек</h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>
       ${d.fns ? `<p class="small ok-text">${icon('check', 'tiny')} <b>Проверено по базе ФНС</b>: ${esc(U.fmtDate(qr.date))}${qr.time ? `, ${esc(qr.time)}` : ''} · <b>${money(qr.sum)} ₽</b>. Названия, количества и цены — точные из чека.</p>`
-        : d.fnsError ? `<p class="small warn-text">Запрос в ФНС не удался: ${esc(d.fnsError)}. Ниже — распознанное с фото. <button type="button" class="linklike" data-act="rc-fns">Повторить запрос</button></p>`
+        : d.fnsError ? `<p class="small warn-text">Запрос в ФНС не удался: ${esc(d.fnsError)}. Реквизиты остались в черновике. <button type="button" class="linklike" data-act="rc-fns">Повторить запрос</button></p>`
         : !fnsToken() && d.qrraw ? `<p class="muted small">Реквизиты чека прочитаны. Если указать токен proverkacheka.com в настройках, позиции будут подставляться точно из базы ФНС.</p>` : ''}
       ${d.fns ? '' : `<p class="small ${qr ? '' : 'warn-text'}">${qr
         ? `${icon('check', 'tiny')} QR-код: ${esc(U.fmtDate(qr.date))}, ${esc(qr.time)} · <b>${money(qr.sum)} ₽</b>${qr.refund ? ' · <b>возврат</b>' : ''}`
@@ -2212,6 +2295,13 @@
   // ДЕЙСТВИЯ
   // =====================================================================
   const actions = {
+    'rc-menu': () => rcMenu(),
+    'rc-camera': rcLive,
+    'rc-manual': rcManual,
+    'rc-history': rcHistory,
+    'rc-text': () => openModal(`<form class="form" data-form="rc-text">${rcHead('Текст чека')}
+      <textarea name="body" rows="10" required placeholder="Вставьте товары с ценами или строку QR"></textarea>
+      <button class="btn primary">Разобрать чек</button></form>`),
     close: () => closeModal(),
     set: (el) => { ui[el.dataset.k] = el.dataset.v; saveUI(); refresh(); },
     'toggle-staples': (el) => { ui.ignoreStaples = el.checked; saveUI(); refresh(); },
@@ -2272,6 +2362,9 @@
       const d = readReceiptForm(el.closest('form'));
       el.disabled = true; el.textContent = 'запрашиваю…';
       await rcAskFns(d);
+      if (receiptDraft !== d) return;
+      rcKeepDraft();
+      if (!el.isConnected || !$('#modal').open) return;
       openModal(receiptForm(d));
       toast(d.fns ? 'Позиции взяты из базы ФНС' : `ФНС: ${d.fnsError}`, d.fns ? '' : 'err');
     },
@@ -2731,6 +2824,8 @@
   };
 
   const forms = {
+    'rc-manual': rcManualSubmit,
+    'rc-text': rcPaste,
     recipe: async (f) => {
       const fd = Object.fromEntries(new FormData(f));
       const prev = fd.id ? Store.get('recipes', fd.id) : {};
@@ -2942,6 +3037,7 @@
       el.value = '';
       runOcrBench(files).catch(fail);
     }
+    if (el.dataset.actChange === 'rc-photo' && el.files.length) rcPhoto(el.files[0]).catch(fail);
     if (el.dataset.actChange === 'receipt' && el.files.length) {
       const files = [...el.files];
       el.value = '';

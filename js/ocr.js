@@ -222,18 +222,23 @@
   }
 
   // ---------- Распознаватель: прочитать один кусок ----------
-  async function readBox(canvas, box) {
+  async function readBox(canvas, box, scratch) {
     let b = box;
     if (box.curve) { canvas = straighten(canvas, box); b = { x1: 0, y1: 0, x2: canvas.width, y2: canvas.height }; }
     const sw = b.x2 - b.x1, sh = b.y2 - b.y1, H = 48, W = Math.min(2400, Math.max(16, Math.round((sw * H) / sh)));
-    const t = document.createElement('canvas'); t.width = W; t.height = H;
+    const t = scratch.canvas;
+    if (t.width !== W || t.height !== H) { t.width = W; t.height = H; }
     const tc = t.getContext('2d', { willReadFrequently: true });
     tc.imageSmoothingEnabled = true; tc.imageSmoothingQuality = 'high';
     tc.fillStyle = '#fff'; tc.fillRect(0, 0, W, H);
     tc.drawImage(canvas, b.x1, b.y1, sw, sh, 0, 0, W, H);
-    const d = tc.getImageData(0, 0, W, H).data, n = W * H, f = new Float32Array(3 * n);
+    const d = tc.getImageData(0, 0, W, H).data, n = W * H, f = scratch.buffer.subarray(0, 3 * n);
+    if (box.curve) canvas.width = canvas.height = 0;
     for (let i = 0; i < n; i++) for (let ch = 0; ch < 3; ch++) f[ch * n + i] = (d[i * 4 + (2 - ch)] / 255 - 0.5) / 0.5;
-    const out = await rec.run({ [rec.inputNames[0]]: new window.ort.Tensor('float32', f, [1, 3, H, W]) });
+    const input = new window.ort.Tensor('float32', f, [1, 3, H, W]);
+    let out;
+    try {
+      out = await rec.run({ [rec.inputNames[0]]: input });
     const o = out[rec.outputNames[0]], steps = o.dims[1], C = o.dims[2], data = o.data;
     let text = '', prev = 0, conf = 0, k = 0;
     for (let s = 0; s < steps; s++) {
@@ -243,6 +248,10 @@
       prev = bi;
     }
     return { text: text.trim(), conf: k ? conf / k : 0 };
+    } finally {
+      input.dispose?.();
+      if (out) Object.values(out).forEach(tensor => tensor.dispose?.());
+    }
   }
 
   // Прочитать картинку целиком → строки сверху вниз, в каждой куски слева направо.
@@ -286,12 +295,18 @@
     const medH = medianH(boxes);
     let done = 0;
     trace(`чтение строк: ${boxes.length} кусков`);
-    for (const b of boxes) {
-      const r = await readBox(canvas, b);
-      b.text = r.text; b.conf = r.conf;
-      if (onProgress && ++done % 8 === 0) onProgress(done / boxes.length);
-      if (done % 40 === 0) trace(`чтение строк: ${done} из ${boxes.length}`);
-    }
+    const scratch = { canvas: document.createElement('canvas'), buffer: new Float32Array(3 * 48 * 2400) };
+    try {
+      for (const b of boxes) {
+        const r = await readBox(canvas, b, scratch);
+        b.text = r.text; b.conf = r.conf;
+        if (++done % 8 === 0) {
+          trace(`чтение строк: ${done} из ${boxes.length}`);
+          if (onProgress) onProgress(done / boxes.length);
+          if (opts.lowMem) await new Promise(resolve => setTimeout(resolve, 12));
+        }
+      }
+    } finally { scratch.canvas.width = scratch.canvas.height = 0; }
     trace('чтение строк: готово');
     const good = boxes.filter((b) => b.text);
     // в строку собираем куски, у которых середины по высоте близки

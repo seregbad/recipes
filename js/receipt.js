@@ -67,7 +67,7 @@
     const s = String(text || '').trim();
     const m = s.match(/t=(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})/i);
     const sum = s.match(/(?:^|&)s=(\d+(?:[.,]\d+)?)/i);
-    if (!m || !sum) return null;
+    if (!m || !sum || !['fn', 'i', 'fp'].every(k => new RegExp('(?:^|&)' + k + '=\\d+(?:&|$)', 'i').test(s))) return null;
     const p = (k) => (s.match(new RegExp('(?:^|&)' + k + '=([^&]+)', 'i')) || [])[1] || '';
     return {
       raw: s,
@@ -78,6 +78,57 @@
       key: [p('fn'), p('i'), p('fp')].join('-'),
     };
   }
+  // Только центральный квадрат видео. Один кадр за раз, без запуска OCR.
+  async function cameraQR(video, signal) {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Камера недоступна. Выберите фото QR.');
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }
+    });
+    const frame = document.createElement('canvas');
+    const stop = () => {
+      stream.getTracks().forEach(track => track.stop());
+      video.srcObject = null;
+      free(frame);
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      if (signal.aborted) return;
+      video.srcObject = stream;
+      await video.play();
+      let detector;
+      try { detector = new window.BarcodeDetector({ formats: ['qr_code'] }); } catch {}
+      await loadScript(LIBS.jsqr).catch(err => { if (!detector) throw err; });
+      const end = Date.now() + 30000;
+      while (!signal.aborted && Date.now() < end) {
+        const w = video.videoWidth, h = video.videoHeight;
+        if (w && h && video.readyState >= 2) {
+          const side = Math.min(w, h) * 0.84, n = Math.min(720, Math.round(side));
+          if (frame.width !== n) frame.width = frame.height = n;
+          const ctx = frame.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(video, (w-side)/2, (h-side)/2, side, side, 0, 0, n, n);
+          if (detector) {
+            const hits = await detector.detect(frame).catch(() => []);
+            if (signal.aborted) return;
+            for (const hit of hits) {
+              const qr = parseQR(hit.rawValue);
+              if (qr) return qr;
+            }
+          }
+          if (window.jsQR) {
+            const code = window.jsQR(ctx.getImageData(0, 0, n, n).data, n, n);
+            const qr = code && parseQR(code.data);
+            if (qr) return qr;
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 180));
+      }
+      return null;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      stop();
+    }
+  }
+
   async function findQR(img) {
     // 1) встроенный сканер (Android Chrome)
     if ('BarcodeDetector' in window) {
@@ -93,8 +144,8 @@
     const tries = [[1600], [2400], [1000], [2000, half], [1200, half]];
     // 3) на чеке несколько QR (розыгрыши, опросы) и они мелкие — jsQR видит только один и не всегда.
     // Просматриваем фото полосами по четверти высоты с перекрытием, снизу вверх: налоговый QR обычно последний.
-    const th = Math.round(img.height / 4);
-    for (let y = img.height - th; y > -th / 2; y -= Math.round(th / 2)) {
+    const th = Math.max(1, Math.round(img.height / 4));
+    for (let y = img.height - th; y > -th / 2; y -= Math.max(1, Math.round(th / 2))) {
       const crop = { x: 0, y: Math.max(0, y), w: img.width, h: th };
       tries.push([800, crop], [1200, crop]);
     }
@@ -356,7 +407,7 @@
   // ступень экономии: 0 — обычный режим; после каждого вылета на 1 больше (до 3)
   const lowMem = () => { try { return Math.min(3, +localStorage.getItem('kuhnya-ocr-lowmem') || 0); } catch (e) { return 0; } };
   const maxPx = () => [IOS ? 6e6 : 9e6, 3.5e6, 2.5e6, 1.8e6][lowMem()];
-  const maxSide = () => [IOS ? 3400 : 4200, 2800, 2300, 1900][lowMem()];
+  const maxSide = () => [IOS ? 2400 : 4200, IOS ? 2200 : 2800, 2300, 1900][lowMem()];
   const fitScale = (c, k) => Math.max(0.15, Math.min(k, 3.5, Math.sqrt(maxPx() / (c.width * c.height))));
   const free = (...cs) => cs.forEach((c) => { if (c && c.getContext && c.width) { c.width = 0; c.height = 0; } });
   // Найти чек, выровнять, привести к масштабу, удобному для сети (ширина текста ~800 px).
@@ -819,7 +870,7 @@
         canvas = scaleCanvas(prep.src, scale);
         found = await window.OCR.find(canvas);
       }
-      if (found.medH && (found.medH < 31 || found.medH > 44)) {
+      if ((!IOS || found.medH > 44) && found.medH && (found.medH < 31 || found.medH > 44)) {
         const k = fitScale(prep.src, (scale * 37) / found.medH);
         if (Math.abs(k / scale - 1) > 0.1) { scale = k; free(canvas); canvas = scaleCanvas(prep.src, k); found = null; }
       }
@@ -865,13 +916,18 @@
   // на этом телефоне нейросеть выключена (после повторных вылетов) — читаем облегчённым способом
   const nnOff = () => { try { return localStorage.getItem('kuhnya-ocr-engine') === 'tess'; } catch (e) { return false; } };
   // Быстро: только QR-код (без распознавания текста). Нужен, чтобы взять чек из ФНС, не запуская нейросеть.
+  function releaseImage(img) {
+    if (img.close) img.close();
+    else if (img.src) { URL.revokeObjectURL(img.src); img.src = ''; }
+    else free(img);
+  }
   async function quickQR(files) {
     trace('QR без распознавания', true);
     for (const f of files) {
       const img = await loadImage(f, maxSide());
       trace(`фото ${img.width}×${img.height}`);
-      const qr = await findQR(img).catch(() => null);
-      try { if (img.close) img.close(); else free(img); } catch (e) { /* не страшно */ }
+      let qr;
+      try { qr = await findQR(img); } finally { releaseImage(img); }
       if (qr) { trace('QR найден'); return qr; }
     }
     trace('QR не найден');
@@ -886,6 +942,7 @@
       try { await window.OCR.load((p) => onProgress && onProgress({ stage: 'load', p })); } catch (e) { trace('движок не загрузился: ' + e.message); }
     }
     const imgs = [];
+    try {
     for (const f of files) {
       trace('открываю фото');
       imgs.push(await loadImage(f, maxSide()));
@@ -923,6 +980,7 @@
       fiscal: parsed.fiscal, qrraw: qr ? qr.raw : qrFromText(parsed),
       info: { engine: res.engine, nnError, conf: Math.round(res.conf), textH: res.textH, fixed: parsed.items.filter((i) => i.fixed).length },
     };
+    } finally { imgs.forEach(releaseImage); }
   }
 
   // Распознать текст с любых картинок (фото страницы рецепта, скриншот и т.п.)
@@ -935,6 +993,6 @@
     } finally { worker.terminate(); }
   }
 
-  window.Receipt = { scan, quickQR, lev, fixName, fiscal, qrFromText, fns, compare, parseQR, parseText, prepForOCR, prepareReceipt, prepareNN, textBox, skewAngle, paperBox, findQR, ocrText, loadScript, loadImage, binarize, grayVariant, toCanvas, rotate };
+  window.Receipt = { scan, quickQR, cameraQR, lev, fixName, fiscal, qrFromText, fns, compare, parseQR, parseText, prepForOCR, prepareReceipt, prepareNN, textBox, skewAngle, paperBox, findQR, ocrText, loadScript, loadImage, binarize, grayVariant, toCanvas, rotate };
 })();
 
