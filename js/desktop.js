@@ -565,9 +565,11 @@
       <button class="btn small" data-act="bulk-clear">Снять выбор</button>
     </div>`;
   };
-  App.hooks.recipeRowStart = (r) => (r
-    ? `<span class="rsel ${selected.has(r.id) ? 'on' : ''}" role="checkbox" aria-checked="${selected.has(r.id)}" aria-label="Выбрать" data-act="rsel" data-id="${esc(r.id)}">${icon('check')}</span>`
-    : `<span class="rsel ${visibleIds.length && visibleIds.every((id) => selected.has(id)) ? 'on' : ''}" role="checkbox" aria-label="Выбрать все" title="Выбрать все" data-act="rsel-all">${icon('check')}</span>`);
+  App.hooks.recipeRowStart = r => {
+    const checked = r ? selected.has(r.id) : visibleIds.length > 0 && visibleIds.every(id => selected.has(id));
+    const label = (checked ? 'Снять выбор' : 'Выбрать') + (r ? ' · ' + r.title : ' · все');
+    return `<button type="button" class="rsel ${checked ? 'on' : ''}" style="padding:0" aria-pressed="${checked}" aria-label="${esc(label)}" title="${esc(label)}" data-act="${r ? 'rsel' : 'rsel-all'}" data-id="${r ? esc(r.id) : ''}">${checked ? icon('check') : ''}</button>`;
+  };
   Object.assign(App.actions, {
     rsel: (el) => { const id = el.dataset.id; if (selected.has(id)) selected.delete(id); else selected.add(id); App.refresh(); },
     'rsel-all': () => { const all = visibleIds.length && visibleIds.every((id) => selected.has(id)); visibleIds.forEach((id) => (all ? selected.delete(id) : selected.add(id))); App.refresh(); },
@@ -577,6 +579,7 @@
       if (!cat && !st) { toast('Выберите категорию или статус'); return; }
       const list = [...selected].map((id) => Store.get('recipes', id)).filter(Boolean).map((r) => ({ ...r, ...(cat ? { category: cat } : {}), ...(st ? { status: st } : {}) }));
       await Store.saveMany('recipes', list);
+      selected.clear(); App.refresh();
       toast(`Изменено рецептов: ${list.length}`);
     },
     'bulk-print': () => printCookbook([...selected].map((id) => Store.get('recipes', id)).filter(Boolean), 'Выбранные рецепты'),

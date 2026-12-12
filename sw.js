@@ -1,10 +1,10 @@
 // Сервис-воркер: приложение открывается и без интернета.
 // Свои файлы — «сначала сеть, потом кэш» (обновления видны сразу, офлайн берётся сохранённая копия).
 // После изменения файлов можно поднять версию, чтобы старый кэш удалился.
-const CACHE = 'kuhnya-v30';
+const CACHE = 'kuhnya-v31';
 const SHELL = [
   './', './index.html', './desktop.html', './manifest.webmanifest', './manifest-desktop.webmanifest', './css/styles.css', './css/desktop.css',
-  './js/config.js', './js/ingredients.js?v=25', './js/seed.js', './js/seed-steps.js', './js/utils.js', './js/store.js?v=27', './js/ocr.js', './js/receipt.js', './js/receipt-files.js?v=28', './js/recipe-extract.js', './js/recipe-import.js', './js/measures.js', './js/prices.js?v=29', './js/app.js?v=30', './js/desktop.js',
+  './js/config.js', './js/ingredients.js?v=25', './js/seed.js', './js/seed-steps.js', './js/utils.js', './js/store.js?v=31', './js/ocr.js', './js/receipt.js', './js/receipt-files.js?v=28', './js/recipe-extract.js', './js/recipe-import.js', './js/measures.js', './js/prices.js?v=29', './js/app.js?v=31', './js/desktop.js?v=31',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
 ];
 const CDN = 'https://cdn.jsdelivr.net/';
@@ -13,12 +13,12 @@ const LIBS = 'kuhnya-libs-v1';
 const KEEP = [CACHE, LIBS, 'kuhnya-ocr-v1'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map(path => new Request(path, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => !KEEP.includes(k)).map((k) => caches.delete(k))))
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => /^kuhnya-v\d+$/.test(k) && !KEEP.includes(k)).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -27,7 +27,7 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.searchParams.has('nocache')) return; // проверка связи: только настоящая сеть
+  if (url.searchParams.has('nocache') && req.mode !== 'navigate') return; // проверка связи: только настоящая сеть
 
   // библиотеки с CDN и папка ocr/ — берём из кэша, в сеть идём только в первый раз
   if (req.url.startsWith(CDN) || (url.origin === self.location.origin && url.pathname.includes('/ocr/'))) {
@@ -40,11 +40,13 @@ self.addEventListener('fetch', (e) => {
 
   // свои файлы
   if (url.origin === self.location.origin) {
+    const page = req.mode === 'navigate';
+    const key = page ? (url.pathname.endsWith('/desktop.html') ? './desktop.html' : './index.html') : req;
     e.respondWith(
-      fetch(req).then((res) => {
-        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+      fetch(req, page ? { cache: 'no-store' } : {}).then((res) => {
+        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(key, copy)); }
         return res;
-      }).catch(() => caches.match(req, { ignoreSearch: true }).then((hit) => hit || caches.match('./index.html')))
+      }).catch(() => caches.open(CACHE).then(c => c.match(key).then(hit => hit || c.match(key, { ignoreSearch:true }))))
     );
   }
   // запросы к базе Supabase не кэшируем — это живые данные

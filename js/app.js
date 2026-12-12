@@ -1,7 +1,7 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
-  const APP_VERSION = 'v30';
+  const APP_VERSION = 'v31';
   const brand = $('.topbar .brand');
   if (brand) {
     const version = document.createElement('small');
@@ -229,6 +229,8 @@
     renderAlert(r.name);
     const views = Object.assign({ recipes: viewRecipes, recipe: viewRecipe, cook: viewCook, menu: viewMenu, match: viewMatch, products: viewProducts, shopping: viewShopping, preserves: viewPreserves, settings: viewSettings }, extraViews);
     main.innerHTML = (views[r.name] || viewRecipes)(r.id);
+    if (Store.undoLabel() && r.name !== 'settings' && r.name !== 'cook')
+      main.insertAdjacentHTML('beforeend', '<div class="muted small" style="text-align:center;margin:14px 0">' + undoButton() + '</div>');
 
     if (focusId) {
       const el = document.getElementById(focusId);
@@ -517,6 +519,7 @@
         ${r.notes ? `<section class="card notes-card"><h2>Заметки</h2><p class="pre">${esc(r.notes)}</p></section>` : ''}
 
         <div class="actions-row">
+          <button class="btn" data-act="family-suggest" data-id="${esc(r.id)}">Предложить на ужин</button>
           <button class="btn" data-act="recipe-edit" data-id="${esc(r.id)}">${icon('edit')}<span>Изменить</span></button>
           <button class="btn" data-act="recipe-to-menu" data-id="${esc(r.id)}">${icon('cal')}<span>В меню</span></button>
           <button class="btn" data-act="preserve-from-recipe" data-id="${esc(r.id)}">${icon('snow')}<span>Сделали заготовку</span></button>
@@ -791,7 +794,7 @@
     const extra = ui.matchExtra || [];
     const modeHome = ui.matchMode === 'home';
     return `
-      <div class="page-head"><h1>Что приготовить</h1></div>
+      <div class="page-head"><h1>Что приготовить</h1>${familyButton()}</div>
       <select aria-label="Как подобрать блюдо" data-change="matchChoice" style="width:100%;margin-bottom:10px">
         ${matchChoices.map(([value,label]) => `<option value="${value}" ${ui.matchChoice === value ? 'selected' : ''}>${label}</option>`).join('')}
       </select>
@@ -1029,7 +1032,7 @@
         if (t.id) changed.add(t);
         continue;
       }
-      t = { name: it.name, qty: it.qty || '', unit: it.unit || '', note: it.note || '', status: 'todo', created_on: U.today(), srcs: it.src ? [it.src] : [] };
+      t = { addedBy: author(), requestBy: it.requestBy || null, name: it.name, qty: it.qty || '', unit: it.unit || '', note: it.note || '', status: 'todo', created_on: U.today(), srcs: it.src ? [it.src] : [] };
       byName.set(n, t);
       fresh.push(t);
     }
@@ -1041,11 +1044,94 @@
   // =====================================================================
   // ПОКУПКИ (п.6)
   // =====================================================================
+  // Профиль хранится на этом устройстве. Идентификатор не содержит адрес почты.
+  let familyKey = '', deviceId = '';
+  function memberId() {
+    const key = 'kuhnya-person:' + (Store.mode === 'local' ? 'local' : Store.userEmail().toLowerCase());
+    if (familyKey !== key) {
+      familyKey = key;
+      deviceId = lsGet(key) || U.uuid();
+      lsSet(key, deviceId);
+    }
+    return deviceId;
+  }
+  const familyId = () => 'family-' + memberId();
+  const myFamily = () => Store.get('settings',familyId()) || { id: familyId() };
+  const author = () => ({ id: memberId(), name: myFamily().display || '' });
+  function who(person) {
+    if (!person) return '';
+    const display = Store.get('settings','family-' + person.id)?.display || person.name;
+    return display || (person.id === memberId() ? 'Вы' : 'Другой телефон');
+  }
+  const familyToday = () => Store.all('settings').filter(s => s.id.startsWith('family-') && s.day === U.today());
+  function todayMine() {
+    const p = myFamily();
+    return p.day === U.today() ? p : { id: p.id, display: p.display || '', day: U.today(), updated_at: p.updated_at };
+  }
+  function familyButton() {
+    const active = familyToday().some(x => x.note || x.dishes?.length);
+    return `<button class="linklike small" data-act="family">Семья${active ? ' •' : ''}</button>`;
+  }
+  function undoButton() {
+    return Store.undoLabel() ? '<button class="linklike small" data-act="undo-last">Отменить последнее действие</button>' : '';
+  }
+  function showFamily() {
+    const mine = todayMine(), members = familyToday();
+    const recipes = Store.all('recipes').slice().sort((a,b) => a.title.localeCompare(b.title,'ru'));
+    const dishes = [...new Set(members.flatMap(p => p.dishes || []))].map(id => Store.get('recipes',id)).filter(Boolean);
+    const label = p => who({id:p.id.slice(7), name:p.display});
+    const requests = Store.all('shopping').filter(s => s.status !== 'bought' && s.requestBy);
+    openModal(`<div class="form" id="family-board">${rcHead('Семья · сегодня')}
+      <form class="row" data-form="family-name">
+        <input style="flex:1;min-width:0" name="display" maxlength="28" required aria-label="Ваше имя на этом устройстве" placeholder="Ваше имя на этом телефоне" value="${esc(mine.display)}">
+        <button class="btn small">Сохранить</button>
+      </form>
+      ${Store.mode === 'local' ? '<small>Локальный режим. Общий доступ появится после подключения общей базы.</small>' : ''}
+      <h3>Заметки на сегодня</h3>
+      ${members.filter(p => p.note && p.id !== mine.id).map(p => `<div style="overflow-wrap:anywhere;white-space:pre-wrap"><b>${esc(label(p))}</b> · ${esc(p.note)}</div>`).join('')}
+      <form class="form" data-form="family-note" data-day="${U.today()}">
+        <textarea name="note" rows="2" maxlength="500" aria-label="Ваша заметка" placeholder="Напишите для семьи…">${esc(mine.note || '')}</textarea>
+        <div class="row wrap"><button class="btn small">${mine.note ? 'Обновить заметку' : 'Добавить заметку'}</button>
+        ${mine.note ? '<button class="linklike" type="button" data-act="family-clear">Убрать мою</button>' : ''}</div>
+      </form>
+      <h3>Что на ужин?</h3>
+      ${dishes.map(r => {
+        const votes = members.filter(p => p.vote === r.id).map(label);
+        const own = mine.dishes?.includes(r.id);
+        return `<div class="row wrap"><div class="grow" style="overflow-wrap:anywhere"><b>${esc(r.title)}</b><br>
+          <small>${votes.length ? 'За · ' + esc(votes.join(', ')) : 'Пока нет голосов'}</small></div>
+          <button class="btn small ${mine.vote === r.id ? 'primary' : ''}" data-act="family-vote" data-id="${esc(r.id)}">${mine.vote === r.id ? 'Снять голос' : 'Я за'}</button>
+          ${own ? `<button class="icon-btn" data-act="family-withdraw" data-id="${esc(r.id)}" aria-label="Убрать предложение">${icon('x')}</button>` : ''}</div>`;
+      }).join('')}
+      ${recipes.length ? `<form class="row" data-form="family-propose">
+        <select style="flex:1;min-width:0" name="dish" required aria-label="Выберите блюдо"><option value="">Выбрать блюдо</option>${recipes.map(r => `<option value="${esc(r.id)}">${esc(r.title)}</option>`).join('')}</select>
+        <button class="btn small">Предложить</button></form>` : '<small>Добавьте рецепт, чтобы предложить его на ужин.</small>'}
+      <small>Один голос с устройства. Его можно изменить.</small>
+      <h3>Попросить купить</h3>
+      ${requests.map(s => `<small>${esc(who(s.requestBy))} просит купить · ${esc(s.name)} ${esc(U.fmtQty(s.qty,s.unit))}</small>`).join('')}
+      <form class="form" data-form="family-request">
+        <input name="name" required data-suggest maxlength="100" placeholder="Что купить?" aria-label="Что купить">
+        <div class="grid2"><input name="qty" inputmode="decimal" placeholder="Количество" aria-label="Количество">${unitSelect()}</div>
+        <button class="btn">Добавить просьбу в покупки</button>
+      </form>
+      ${undoButton()}
+    </div>`);
+  }
+  async function changeFamily(fields) {
+    await Store.save('settings',{...todayMine(), ...fields});
+    showFamily();
+  }
+  async function suggestDinner(id) {
+    if (!Store.get('recipes',id)) return toast('Блюдо уже удалено');
+    const mine = todayMine();
+    if (familyToday().some(p => p.dishes?.includes(id))) { showFamily(); return toast('Уже предложено'); }
+    await changeFamily({ dishes: [...(mine.dishes || []), id] });
+  }
   function viewShopping() {
     const all = Store.all('shopping');
     const todo = all.filter((s) => s.status !== 'bought');
     return `
-      <div class="page-head"><h1>Покупки</h1>
+      <div class="page-head"><h1>Покупки</h1>${familyButton()}
         <button class="btn" data-act="rc-menu">${icon('camera')} Чек</button></div>
       ${scanCrashNote ? `<div class="card warn-card"><p class="small">${esc(scanCrashNote)}${fnsToken() ? '' : ' Надёжнее всего — токен ФНС в Настройках: тогда чек с QR-кодом берётся из базы налоговой, и тяжёлое распознавание не запускается вовсе.'}</p>
         <div class="row wrap"><button type="button" class="btn small" data-act="scan-note-ok">Понятно</button>${scanCrashReport ? '<button type="button" class="btn small" data-act="scan-report-copy">Скопировать отчёт для разработчика</button>' : ''}</div></div>` : ''}
@@ -1097,6 +1183,7 @@
       const marked = basket.has(button.dataset.id);
       if (marked) count++;
       button.classList.toggle('done', marked);
+      button.innerHTML = marked ? icon('check') : '';
       button.setAttribute('aria-pressed', String(marked));
     }
     const confirm = document.querySelector('[data-act="shop-buy-all"]');
@@ -1121,8 +1208,8 @@
       const c = catOf(s.name);
       const head = c !== lastCat ? `<li class="group">${esc((lastCat = c))}</li>` : '';
       return `${head}<li>
-        <button class="checkbox ${basket.has(s.id) ? 'done' : ''}" data-act="shop-buy" data-id="${esc(s.id)}" aria-label="В корзине: ${esc(s.name)}" aria-pressed="${basket.has(s.id)}">${icon('check')}</button>
-        <button class="pname" data-act="shop-edit" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc([U.fmtQty(s.qty, s.unit), s.note].filter(Boolean).join(' · '))}</small></button>
+        <button class="checkbox ${basket.has(s.id) ? 'done' : ''}" data-act="shop-buy" data-id="${esc(s.id)}" aria-label="В корзине: ${esc(s.name)}" aria-pressed="${basket.has(s.id)}">${basket.has(s.id) ? icon('check') : ''}</button>
+        <button class="pname" data-act="shop-edit" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc([U.fmtQty(s.qty, s.unit), s.note, s.requestBy ? who(s.requestBy) + ' просит купить' : who(s.addedBy)].filter(Boolean).join(' · '))}</small></button>
         ${qtyStepper('shopping', s)}
         <button class="icon-btn" aria-label="Удалить" data-act="shop-del" data-id="${esc(s.id)}">${icon('trash')}</button>
       </li>`;
@@ -1148,7 +1235,7 @@
       return `
       <h3 class="group">${esc(U.fmtDate(d))} <small>${groups[d].length}${sum ? ' · ' + rub(sum) : ''}</small></h3>
       <ul class="slist">${groups[d].map((s) => `<li>
-        <button class="pname" data-act="shop-edit" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(U.fmtQty(s.qty, s.unit))}</small></button>
+        <button class="pname" data-act="shop-edit" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc([U.fmtQty(s.qty, s.unit), s.boughtBy && 'Покупка · ' + who(s.boughtBy), s.boughtAt && s.bought_on === U.toISODate(new Date(s.boughtAt)) && new Date(s.boughtAt).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})].filter(Boolean).join(' · '))}</small></button>
         <input class="price" id="pr-${esc(s.id)}" type="text" inputmode="decimal" placeholder="₽" value="${esc(s.price || '')}" data-price="${esc(s.id)}" aria-label="Цена, ₽">
         <button class="icon-btn" title="Купить снова" aria-label="Купить снова" data-act="shop-again" data-n="${esc(s.name)}" data-q="${esc(s.qty || '')}" data-u="${esc(s.unit || '')}">${icon('repeat')}</button>
         <button class="icon-btn" aria-label="Удалить из истории" data-act="shop-del" data-id="${esc(s.id)}">${icon('trash')}</button>
@@ -1885,7 +1972,7 @@
       openModal(receiptForm(d));
       return;
     }
-    const base = { status: 'bought', bought_on: date, shop: d.shop || '', receipt: key || (totalKey ? `s-${date}-${totalKey}` : ''), receipt_sum: totalKey, created_on: U.today() };
+    const base = { boughtBy: author(), boughtAt: new Date().toISOString(), status: 'bought', bought_on: date, shop: d.shop || '', receipt: key || (totalKey ? `s-${date}-${totalKey}` : ''), receipt_sum: totalKey, created_on: U.today() };
     if (lump) {
       const sum = rcTarget(d) || d.items.filter((i) => i.on).reduce((s, i) => s + num2(i.total), 0);
       if (!sum) { toast('Нет суммы: впишите позиции или переснимите чек с QR-кодом'); return; }
@@ -2057,6 +2144,8 @@
         ${bought ? `<label>Дата покупки<input name="bought_on" type="date" value="${esc(s.bought_on || '')}"></label>
         <label>Сумма, ₽<input name="price" inputmode="decimal" value="${esc(s.price || '')}"></label>` : ''}
       </div>
+      ${s.addedBy ? `<small>В список добавил(а) · ${esc(who(s.addedBy))}</small>` : ''}
+      ${!bought && (!s.requestBy || s.requestBy.id === memberId()) ? `<label class="check"><input type="checkbox" name="askFamily" ${s.requestBy ? 'checked' : ''}> Попросить купить</label>` : ''}
       ${bought ? `<label>Магазин<input name="shop" value="${esc(s.shop || '')}" placeholder="Необязательно"></label>
       ${s.lump ? '' : `<details ${s.packQty ? 'open' : ''}><summary style="cursor:pointer">Фасовка для расчёта цены</summary>
       <small>Для штучных товаров. Например, если купили две пачки по 450 г, укажите здесь 450 г.</small>
@@ -2367,7 +2456,7 @@
     const today = U.today();
     const filled = weekDishes(days).length;
     return `
-      <div class="page-head"><h1>Меню недели</h1></div>
+      <div class="page-head"><h1>Меню недели</h1>${familyButton()}</div>
       <div class="weeknav">
         <button class="icon-btn" data-act="week" data-d="-1" aria-label="Предыдущая неделя">${icon('back')}</button>
         <b>${esc(U.fmtDate(days[0]))} – ${esc(U.fmtDate(days[6]))}</b>
@@ -2509,6 +2598,9 @@
     return `
       <div class="page-head"><h1>Настройки</h1><span class="muted small">Версия ${APP_VERSION}</span></div>
       <section class="card">
+        <div class="row wrap">${familyButton()}<button class="linklike small" data-act="version-check">Проверить обновления</button>${undoButton()}</div>
+      </section>
+      <section class="card">
         <h2>Где хранятся данные</h2>
         ${cloud
           ? `<p>${icon('check')} Общая база Supabase: изменения сразу видны вам обоим.<br><span class="muted small">Вы вошли как ${esc(Store.userEmail())}</span></p>
@@ -2643,6 +2735,12 @@
 
   // вывод по результатам проверки связи — простыми словами
   function diagVerdict(rows) {
+    const service = rows.find(r => r.name.includes('proverkacheka.com'));
+    const summary = networkVerdict(rows.filter(r => r !== service));
+    return service && !service.ok ? '<b>Не удалось проверить доступ к сервису чеков.</b> ' +
+      esc(service.note) + '.<br>' + summary.replace('Всё доступно.', 'База и сайт доступны.') : summary;
+  }
+  function networkVerdict(rows) {
     const by = (s) => rows.find((r) => r.name.startsWith(s));
     const site = by('Сайт'), small = by('База напрямую: короткий'), big = by('База напрямую: данные'), cf = by('Cloudflare'), lib = by('Библиотеки');
     const pSmall = by('Посредник: короткий'), pBig = by('Посредник: данные');
@@ -2678,6 +2776,27 @@
   // ДЕЙСТВИЯ
   // =====================================================================
   const actions = {
+    'version-check': () => checkVersion(true),
+    family: showFamily,
+    'family-clear': () => changeFamily({ note: '' }),
+    'family-suggest': el => suggestDinner(el.dataset.id),
+    'family-vote': el => {
+      const id = el.dataset.id;
+      if (!familyToday().some(p => p.dishes?.includes(id))) return showFamily();
+      return changeFamily({vote: todayMine().vote === id ? '' : id});
+    },
+    'family-withdraw': el => {
+      const mine = todayMine(), id = el.dataset.id;
+      return changeFamily({ dishes: (mine.dishes || []).filter(d => d !== id), vote: mine.vote === id ? '' : mine.vote });
+    },
+    'undo-last': async () => {
+      const group = Store.undoToken();
+      if (!group) return toast('Пока нечего отменять');
+      if (!await confirmBox('Отменить последнее действие? ' + Store.undoLabel(), 'Отменить действие')) return;
+      await Store.undoLast(group);
+      toast('Действие отменено');
+    },
+
     'rc-menu': () => rcMenu(),
     'rc-camera': rcLive,
     'rc-manual': rcManual,
@@ -3128,7 +3247,7 @@
       const rowsHtml = (rows, done) => `<div class="form">
         <div class="form-head"><h2>Проверка связи</h2><button type="button" class="icon-btn" data-act="close" aria-label="Закрыть">${icon('x')}</button></div>
         <ul class="diag">${rows.map((r) => `<li class="${r.ok ? (r.ms > (r.name.startsWith('Распознавание') ? 30000 : 6000) ? 'slow' : 'ok') : 'bad'}"><span class="dot">${icon(r.ok ? 'check' : 'x')}</span>
-          <span><b>${esc(r.name)}</b><br><small>${r.ok ? `${(r.ms / 1000).toFixed(1).replace('.', ',')} с${r.kb ? ` · ${String(r.kb).replace('.', ',')} КБ` : ''}${r.ms > (r.name.startsWith('Распознавание') ? 30000 : 6000) ? ' · медленно' : ''}` : esc(r.note)}</small></span></li>`).join('')}</ul>
+          <span><b>${esc(r.name)}</b><br><small>${r.ok ? `${(r.ms / 1000).toFixed(1).replace('.', ',')} с${r.kb ? ` · ${String(r.kb).replace('.', ',')} КБ` : ''}${r.ms > (r.name.startsWith('Распознавание') ? 30000 : 6000) ? ' · медленно' : ''}${r.note ? ' · ' + esc(r.note) : ''}` : esc(r.note)}</small></span></li>`).join('')}</ul>
         <p class="${done ? '' : 'muted'}">${done ? diagVerdict(rows) : 'Проверяю… это до минуты.'}</p>
         ${done ? `<p class="muted small">Сделайте проверку без VPN и с VPN — по разнице видно, что режет оператор.</p>` : ''}
       </div>`;
@@ -3179,7 +3298,7 @@
         return now && now.status !== 'bought' && now.updated_at === s.updated_at && basket.has(s.id);
       });
       if (!ready.length) return toast('Список изменился. Проверьте покупки.');
-      await Store.saveMany('shopping', ready.map(s => ({ ...s, status: 'bought', bought_on: U.today() })));
+      await Store.saveMany('shopping', ready.map(s => ({ ...s, boughtBy: author(), boughtAt: new Date().toISOString(), status: 'bought', bought_on: U.today() })));
       ready.forEach(s => basket.delete(s.id));
       keepMarks();
       for (const s of ready) await addToPantry(s.name, s.qty, s.unit);
@@ -3304,6 +3423,30 @@
   }
 
   const forms = {
+    'family-name': f => {
+      const display = f.elements.display.value.trim();
+      if (!display) return toast('Введите имя');
+      return changeFamily({display});
+    },
+    'family-note': f => {
+      if (f.dataset.day !== U.today()) return toast('Начался новый день. Откройте «Семья» заново.');
+      return changeFamily({note: f.elements.note.value.trim()});
+    },
+    'family-propose': f => suggestDinner(f.elements.dish.value),
+    'family-request': async f => {
+      const name = f.elements.name.value.trim();
+      if (!name) return toast('Введите продукт');
+      const existing = Store.all('shopping').find(s => s.status !== 'bought' && U.norm(s.name) === U.norm(name));
+      if (existing) {
+        if (existing.requestBy) return toast('Такая просьба уже есть');
+        await Store.save('shopping', { ...existing, requestBy: author() });
+      } else {
+        await addToShopping([{ name, qty: f.elements.qty.value.trim(), unit: f.elements.unit.value, requestBy: author() }]);
+      }
+      showFamily();
+      toast(existing ? 'Просьба добавлена к товару в списке. Количество сохранено.' : 'Просьба в общем списке покупок');
+    },
+
     'rc-manual': rcManualSubmit,
     'rc-text': rcPaste,
     recipe: async (f) => {
@@ -3414,6 +3557,8 @@
     'shop-edit': async (f) => {
       const fd = Object.fromEntries(new FormData(f));
       const s = Store.get('shopping', fd.id);
+      if (f.elements.askFamily) fd.requestBy = fd.askFamily ? author() : null;
+      delete fd.askFamily;
       if (fd.packQty?.trim() && (!(U.qtyNum(fd.packQty) > 0) || !Prices.canPack(fd.unit))) {
         return toast('Проверьте фасовку. Укажите количество в одной упаковке и выберите штучную единицу покупки.');
       }
@@ -3447,6 +3592,11 @@
   };
 
   // ---------- Делегирование событий ----------
+  document.addEventListener('click', e => {
+    if (e.target.closest('[data-act],[data-c]')) Store.beginAction();
+  }, true);
+  document.addEventListener('submit', () => Store.beginAction(), true);
+  document.addEventListener('change', e => { if (e.target.dataset.price) Store.beginAction(); }, true);
   document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-act]');
     if (!el || el.tagName === 'INPUT' && el.type === 'file') return;
@@ -3763,6 +3913,21 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drag) dragEnd(false); });
 
   window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+  let lastBoard = '';
+  Store.onChange(() => {
+    const board = $('#family-board');
+    if (!needLogin && board && $('#modal').open) {
+      const state = JSON.stringify([familyToday(),Store.all('shopping').filter(s => s.requestBy)]);
+      if (state !== lastBoard && !board.querySelector('input:focus,textarea:focus,select:focus') && !board.dataset.editing) {
+        lastBoard = state;
+        showFamily();
+      }
+    }
+  });
+  document.addEventListener('input', e => {
+    const board = e.target.closest('#family-board');
+    if (board) board.dataset.editing = '1';
+  });
   Store.onChange(() => { if (!needLogin) { render.keepScroll = true; render(); setTimeout(fixRecipeKeys, 0); setTimeout(autoSeedSteps, 0); } });
 
   // Рецепты, добавленные через Telegram-бота, приходят без связи со справочником —
@@ -3842,7 +4007,49 @@
     if (route().name === 'settings') refresh();
   });
 
+  let lastVersionCheck = 0;
+  async function checkVersion(manual = false) {
+    if (!location.protocol.startsWith('http')) return;
+    if (!manual && Date.now() - lastVersionCheck < 60000) return;
+    lastVersionCheck = Date.now();
+    const page = isDesktop ? 'desktop.html' : 'index.html';
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 9000);
+    try {
+      const response = await fetch(page + '?nocache=' + Date.now(), { cache:'no-store', signal:ctrl.signal });
+      const latest = (await response.text()).match(/js\/app\.js\?v=(\d+)/)?.[1];
+      if (!response.ok || !latest) throw Error();
+      if (+latest <= Number(APP_VERSION.slice(1))) {
+        if (manual) toast('Установлена последняя версия ' + APP_VERSION);
+        return;
+      }
+      if (!$('#version-update')) {
+        const button = document.createElement('button');
+        button.id = 'version-update';
+        button.className = 'btn small primary';
+        button.style.cssText = 'display:block;margin:8px auto';
+        button.textContent = 'Обновить до v' + latest;
+        button.onclick = () => {
+          if (Store.pending.length || rcBusy) return toast('Дождитесь сохранения изменений');
+          if ($('#modal').open) return toast('Сначала закройте открытое окно');
+          if (!confirm('Обновить приложение? Сохраните незавершённый ввод перед обновлением.')) return;
+          const url = new URL(location.href);
+          url.searchParams.set('nocache', Date.now());
+          location.replace(url.href);
+        };
+        $('#view').before(button);
+      }
+    } catch { if (manual) toast('Не удалось проверить версию. Проверьте интернет.'); }
+    finally { clearTimeout(timer); }
+  }
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => { lastVersionCheck = 0; checkVersion(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        checkVersion();
+        navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {});
+      }
+    });
+    checkVersion();
   }
 })();

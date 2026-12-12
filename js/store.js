@@ -121,6 +121,7 @@
   }
   const knownUser = () => { try { return localStorage.getItem(USER_KEY) || ''; } catch (e) { return ''; } };
   function signedOut() {
+    actionGroup = undoGroup = null;
     Store.session = null;
     Store.loggedOut = true; // фоновые попытки прекращаются до нового входа
     try { localStorage.removeItem(USER_KEY); } catch (e) { /* не страшно */ }
@@ -559,12 +560,62 @@
 
   // ---------- Запись ----------
   // Сохраняется сразу на устройстве; в базу уходит в фоне (без сети — когда она появится).
+  // Собираем связанные локальные записи одного действия до следующего события.
+  // Фоновые обновления и загрузка резервной копии не открывают такую группу.
+  let actionGroup = null, undoGroup = null;
+  Store.beginAction = () => {
+    const group = new Map();
+    actionGroup = group;
+    setTimeout(() => { if (actionGroup === group) actionGroup = null; }, 0);
+  };
+  function remember(kind, before, after) {
+    if (!actionGroup) return;
+    const id = (after || before).id;
+    if (kind === 'settings' && !id.startsWith('family-') && id !== 'settings-receipt-names') return;
+    const key = kind + ':' + id;
+    const prior = actionGroup.get(key);
+    actionGroup.set(key, { kind, id, before: prior ? prior.before : before, after });
+    undoGroup = actionGroup;
+  }
+  Store.undoLabel = () => {
+    if (!undoGroup) return '';
+    const rows = [...undoGroup.values()];
+    const { before, after, kind } = rows[0], obj = after || before;
+    const name = kind === 'settings' ? 'Семья' : obj.name || obj.title || obj.date || 'Запись';
+    return (before ? after ? 'Изменение' : 'Удаление' : 'Добавление') + ' «' + name + '»' +
+      (rows.length > 1 ? ' · записей: ' + rows.length : '');
+  };
+  Store.undoToken = () => undoGroup;
+  Store.undoLast = async group => {
+    if (!group || group !== undoGroup) throw Error('Действие уже изменилось');
+    actionGroup = null;
+    if (Store.mode === 'cloud' && Store.online()) {
+      if (Store._flushing) throw Error('Дождитесь отправки изменений и повторите отмену');
+      await Store.syncNow();
+    }
+    if (group !== undoGroup) throw Error('Действие уже изменилось');
+    // После отправки сервер может изменить время записи или порядок полей JSON.
+    const content = obj => obj ? JSON.parse(JSON.stringify({ ...obj, updated_at: undefined })) : null;
+    const rows = [...group.values()].reverse();
+    if (rows.some(x => !equal(content(x.after), content(Store.get(x.kind, x.id))))) {
+      undoGroup = null;
+      emit();
+      throw Error('Записи уже изменились. Отмена остановлена, чтобы сохранить новые правки.');
+    }
+    undoGroup = null;
+    for (const { kind, id, before } of rows) {
+      if (before) await Store.save(kind, { ...before, updated_at: Store.get(kind,id)?.updated_at });
+      else await Store.remove(kind,id);
+    }
+  };
+
   Store.save = async (kind, obj) => {
     const item = { ...obj };
     if (!item.id) { item.id = U.uuid(); item.created_at = new Date().toISOString(); }
     item.updated_at = new Date().toISOString();
     const base = Store.get(kind, item.id) || null;
     snapshot();
+    remember(kind, base, item);
     logChange(kind, item, base ? 'Изменено' : 'Добавлено');
     upsertLocal(kind, item);
     if (Store.mode === 'cloud') {
@@ -583,6 +634,7 @@
     const items = objs.map((o) => ({ ...o, id: o.id || U.uuid(), created_at: o.created_at || now, updated_at: now }));
     snapshot();
     const bases = items.map(it => Store.get(kind, it.id) || null);
+    items.forEach((it,i) => remember(kind,bases[i],it));
     if (items.length) logChange(kind, items.length === 1 ? items[0] : {}, 'Сохранено — ' + items.length);
     items.forEach((it) => upsertLocal(kind, it));
     if (Store.mode === 'cloud') {
@@ -599,6 +651,7 @@
     const base = Store.get(kind, id);
     if (!base) return;
     snapshot();
+    remember(kind, base, null);
     logChange(kind, base, 'Удалено');
     Store.data[kind] = Store.data[kind].filter((x) => x.id !== id);
     if (Store.mode === 'cloud') { enqueue([{ op: 'delete', id, kind, base }]); scheduleFlush(0); }
@@ -610,6 +663,7 @@
   Store.exportJSON = () => JSON.stringify({ app: 'nasha-kuhnya', version: 1, exported_at: new Date().toISOString(), data: Store.data }, null, 2);
 
   Store.importJSON = async (text) => {
+    actionGroup = undoGroup = null;
     const parsed = JSON.parse(text);
     const src = parsed.data || parsed;
     let count = 0;
@@ -684,6 +738,28 @@
     };
     const t = Date.now();
     await probe('Сайт приложения (GitHub)', `./manifest.webmanifest?nocache=${t}`);
+    // Тот же адрес и метод, что у проверки чека. Пустая форма не содержит
+    // ни токена, ни реквизитов. Структурированный отказ тоже подтверждает связь.
+    const check = { name: 'Проверка чеков · proverkacheka.com', ok: false, note: '' };
+    const controller = new AbortController(), started = performance.now();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch('https://proverkacheka.com/api/v1/check/get', {
+        method: 'POST', body: new FormData(), credentials: 'omit', cache: 'no-store',
+        referrerPolicy: 'no-referrer', signal: controller.signal,
+      });
+      const json = await response.json().catch(() => null);
+      const api = json && typeof json === 'object' && ('code' in json || 'error' in json || 'errors' in json);
+      check.ok = !!api && (response.ok || [400,401,422].includes(response.status));
+      check.note = check.ok ? 'API отвечает. Токен и лимит не проверялись.' :
+        response.status === 429 ? 'Сервис временно ограничил запросы' :
+        response.ok ? 'Неожиданный ответ сервиса' : 'Ошибка сервиса ' + response.status;
+    } catch {
+      check.note = controller.signal.aborted ? 'Нет ответа за 10 секунд' : 'Не удалось связаться с сервисом';
+    } finally { clearTimeout(timeout); }
+    check.ms = Math.round(performance.now() - started);
+    out.push(check);
+    if (onStep) onStep(out.slice());
     if (cloudConfigured) {
       const h = { apikey: cfg.supabaseAnonKey };
       const token = Store.session && Store.session.access_token;
