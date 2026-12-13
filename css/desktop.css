@@ -48,9 +48,9 @@ html[data-app="desktop"] .rsel .ic { width: 14px; height: 14px; stroke-width: 3;
 html[data-app="desktop"] .rsel:hover { border-color: var(--accent); }
 html[data-app="desktop"] .rsel.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 @media (min-width: 720px) {
-  html[data-app="desktop"] .rrow { grid-template-columns: 26px 44px minmax(0, 1fr) 160px 160px 140px; }
+  html[data-app="desktop"] .rrow:has(> .rsel) { grid-template-columns: 26px 44px minmax(0, 1fr) 160px 160px 140px; }
 }
-@media (max-width: 719px) { html[data-app="desktop"] .rsel { display: none; } }
+@media (max-width: 719px) { html[data-app="desktop"] .rsel, .selection-toggle { display: none; } }
 .bulkbar {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; margin-bottom: 10px; border-radius: 12px;
   background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); position: sticky; top: 64px; z-index: 5;

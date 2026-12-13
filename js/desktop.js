@@ -550,11 +550,19 @@
   // МАССОВАЯ ПРАВКА РЕЦЕПТОВ
   // =====================================================================
   const selected = new Set();
-  let visibleIds = [];
+  let visibleIds = [], selecting = false;
+  function endSelection() { selecting = false; selected.clear(); }
+  window.addEventListener('hashchange', () => { if (App.route().name !== 'recipes') endSelection(); });
+  App.hooks.selectionToggle = () => Store.all('recipes').length
+    ? `<button class="btn small selection-toggle" data-act="toggle-selection" aria-pressed="${selecting}">${selecting ? 'Готово' : 'Выбрать'}</button>` : '';
+  App.actions['toggle-selection'] = () => {
+    if (selecting) endSelection(); else selecting = true;
+    App.refresh();
+  };
   App.hooks.recipeListTop = (list) => {
     visibleIds = list.map((r) => r.id);
     [...selected].forEach((id) => { if (!Store.get('recipes', id)) selected.delete(id); });
-    if (!selected.size) return '';
+    if (!selecting || !selected.size) return '';
     return `<div class="bulkbar">
       <b>Выбрано: ${selected.size}</b>
       <select id="bulk-cat" aria-label="Категория"><option value="">Категория…</option>${App.RECIPE_CATS.map((c) => `<option>${esc(c)}</option>`).join('')}</select>
@@ -566,6 +574,7 @@
     </div>`;
   };
   App.hooks.recipeRowStart = r => {
+    if (!selecting) return '';
     const checked = r ? selected.has(r.id) : visibleIds.length > 0 && visibleIds.every(id => selected.has(id));
     const label = (checked ? 'Снять выбор' : 'Выбрать') + (r ? ' · ' + r.title : ' · все');
     return `<button type="button" class="rsel ${checked ? 'on' : ''}" style="padding:0" aria-pressed="${checked}" aria-label="${esc(label)}" title="${esc(label)}" data-act="${r ? 'rsel' : 'rsel-all'}" data-id="${r ? esc(r.id) : ''}">${checked ? icon('check') : ''}</button>`;
@@ -573,21 +582,22 @@
   Object.assign(App.actions, {
     rsel: (el) => { const id = el.dataset.id; if (selected.has(id)) selected.delete(id); else selected.add(id); App.refresh(); },
     'rsel-all': () => { const all = visibleIds.length && visibleIds.every((id) => selected.has(id)); visibleIds.forEach((id) => (all ? selected.delete(id) : selected.add(id))); App.refresh(); },
-    'bulk-clear': () => { selected.clear(); App.refresh(); },
+    'bulk-clear': () => { endSelection(); App.refresh(); },
     'bulk-apply': async () => {
       const cat = $('#bulk-cat').value, st = $('#bulk-status').value;
       if (!cat && !st) { toast('Выберите категорию или статус'); return; }
       const list = [...selected].map((id) => Store.get('recipes', id)).filter(Boolean).map((r) => ({ ...r, ...(cat ? { category: cat } : {}), ...(st ? { status: st } : {}) }));
       await Store.saveMany('recipes', list);
-      selected.clear(); App.refresh();
+      endSelection(); App.refresh();
       toast(`Изменено рецептов: ${list.length}`);
     },
     'bulk-print': () => printCookbook([...selected].map((id) => Store.get('recipes', id)).filter(Boolean), 'Выбранные рецепты'),
     'bulk-del': async () => {
       if (!(await App.confirmBox(`Удалить выбранные рецепты (${selected.size})? Это нельзя отменить.`))) return;
-      for (const id of [...selected]) await Store.remove('recipes', id);
-      toast(`Удалено: ${selected.size}`);
-      selected.clear(); App.refresh();
+      const ids = [...selected];
+      for (const id of ids) await Store.remove('recipes', id);
+      toast(`Удалено: ${ids.length}`);
+      endSelection(); App.refresh();
     },
   });
 

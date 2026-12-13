@@ -1,7 +1,7 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
-  const APP_VERSION = 'v31';
+  const APP_VERSION = 'v32';
   const brand = $('.topbar .brand');
   if (brand) {
     const version = document.createElement('small');
@@ -216,7 +216,7 @@
     modeEl.title = st.mode === 'local' ? '' : 'Нажмите, чтобы отправить изменения и обновить данные сейчас';
 
     $('#tabbar').hidden = $('#topnav').hidden = $('#settings-btn').hidden = needLogin;
-    if (needLogin) { main.innerHTML = viewLogin(); $('#alert').innerHTML = ''; return; }
+    if (needLogin) { document.body.dataset.book = ''; main.innerHTML = viewLogin(); $('#alert').innerHTML = ''; return; }
     catalog();
     const r = route();
     const nav = r.name === 'recipe' || r.name === 'cook' ? 'recipes' : r.name;
@@ -229,6 +229,7 @@
     renderAlert(r.name);
     const views = Object.assign({ recipes: viewRecipes, recipe: viewRecipe, cook: viewCook, menu: viewMenu, match: viewMatch, products: viewProducts, shopping: viewShopping, preserves: viewPreserves, settings: viewSettings }, extraViews);
     main.innerHTML = (views[r.name] || viewRecipes)(r.id);
+    document.body.dataset.book = r.name;
     if (Store.undoLabel() && r.name !== 'settings' && r.name !== 'cook')
       main.insertAdjacentHTML('beforeend', '<div class="muted small" style="text-align:center;margin:14px 0">' + undoButton() + '</div>');
 
@@ -272,6 +273,7 @@
     return `
       <div class="page-head">
         <h1>Рецепты</h1>
+        ${hook('selectionToggle')}
         <label class="btn grow-0" title="txt, pdf, Word или фото страницы; можно несколько файлов сразу">${icon('upload')}<span>Из файла</span><input type="file" accept="${RECIPE_FILE_TYPES}" multiple data-act-change="recipe-files" hidden></label>
         <button class="btn primary" data-act="recipe-new">${icon('plus')}<span>Рецепт</span></button>
       </div>
@@ -286,6 +288,22 @@
       <div id="list">${recipesList()}</div>`;
   }
 
+  // Иллюстрация для рецептов без фотографии.
+  function dishSymbol(r) {
+    const title = U.norm(r.title);
+    let shape = '<path d="M5 26h38M8 26a16 16 0 0 1 32 0M22 10V7h4v3M5 31h38M12 37h24"/>';
+    if (/блин|олад|панкейк/.test(title))
+      shape = '<ellipse cx="24" cy="21" rx="17" ry="7"/><path d="M7 22v5c0 9 34 9 34 0v-5M7 27v6c0 9 34 9 34 0v-6"/><path d="m18 19 6-4 7 3-6 4z" fill="currentColor"/>';
+    else if (/суп|борщ|щи |каша|булгур|рис|греч/.test(title) || r.category === 'Супы')
+      shape = '<path d="M5 22h38c-2 10-8 15-19 15S7 32 5 22ZM16 41h16M15 16c4-5-4-6 0-11m9 11c4-5-4-6 0-11m9 11c4-5-4-6 0-11"/>';
+    else if (/баклаж|брокколи|салат|овощ/.test(title) || r.category === 'Салаты')
+      shape = '<path d="M39 6C27 16 6 6 10 29c3 15 34 10 29-23ZM6 42l25-24M16 32l1-9m4 4 9 1"/>';
+    else if (/торт|пирог|кекс/.test(title) || ['Выпечка','Десерты'].includes(r.category))
+      shape = '<path d="M6 22 33 9l9 13H6v15h36V22M6 29h36"/><circle cx="23" cy="13" r="5"/><path d="M23 8q0-5 5-5"/>';
+    else if (/яйц|омлет|яичниц/.test(title) || r.category === 'Завтраки')
+      shape = '<path d="M20 6c8-1 9 7 16 10 10 4 8 21-1 23-5 1-7-2-13 1C9 45 1 29 8 21 13 14 12 7 20 6Z"/><circle cx="24" cy="24" r="8"/>';
+    return `<svg class="ic" viewBox="0 0 48 48" aria-hidden="true">${shape}</svg>`;
+  }
   function recipesList() {
     const list = filteredRecipes();
     if (!Store.all('recipes').length) {
@@ -304,13 +322,19 @@
         const a = analyze(r, names);
         const pct = a.total ? Math.round((a.have / a.total) * 100) : 0;
         const host = r.url ? safeHost(r.url) : '';
-        return `<a class="rrow" role="row" href="#/recipe/${encodeURIComponent(r.id)}">
-          ${hook('recipeRowStart', r)}<span class="thumb">${r.image ? `<img src="${esc(Store.mediaUrl(r.image))}" alt="" loading="lazy" referrerpolicy="no-referrer">` : icon('book')}</span>
-          <span class="rtitle"><b>${esc(r.title)}</b>${host || lastCooked(r) ? `<small>${esc([host, lastCooked(r) ? 'готовили ' + U.ago(lastCooked(r)) : ''].filter(Boolean).join(' · '))}</small>` : ''}</span>
+        return `<div class="rrow" role="row">
+          ${hook('recipeRowStart', r)}<span class="thumb">${r.image ? `<img src="${esc(Store.mediaUrl(r.image))}" alt="" loading="lazy" referrerpolicy="no-referrer">` : dishSymbol(r)}</span>
+          <a class="rtitle" href="#/recipe/${encodeURIComponent(r.id)}"><b>${esc(r.title)}</b>${host || lastCooked(r) ? `<small>${esc([host, lastCooked(r) ? 'готовили ' + U.ago(lastCooked(r)) : ''].filter(Boolean).join(' · '))}</small>` : ''}</a>
           <span class="rcat">${esc(r.category || '')}</span>
-          <span class="rhave">${a.total ? `<span class="meter"><i style="width:${pct}%"></i></span><small>${a.have} из ${a.total}</small>` : '<small>—</small>'}</span>
-          <span class="rstatus">${statusBadge(r.status)}</span>
-        </a>`;
+          <span class="rhave ${pct < 50 ? 'low' : ''}">${a.total ? `<span class="meter"><i style="width:${pct}%"></i></span><small>${a.have} из ${a.total}</small>` : '<small>—</small>'}</span>
+          <span class="rstatus ${r.status === 'meh' ? 'unliked' : ''}">
+            <button type="button" class="dish-heart" data-act="recipe-status" data-id="${esc(r.id)}"
+              data-v="${r.status === 'liked' ? 'new' : 'liked'}" aria-pressed="${r.status === 'liked'}"
+              aria-label="${r.status === 'liked' ? 'Убрать из понравившихся' : 'Понравилось'} · ${esc(r.title)}">
+              ${icon('heart',r.status === 'liked' ? 'fill' : '')}</button>
+            <small class="st-caption">${esc(STATUS[r.status || 'new'])}</small>
+          </span>
+        </div>`;
       }).join('')}
     </div>`;
   }
@@ -493,6 +517,7 @@
         <section class="card ings-card">
           <div class="card-head"><h2>Ингредиенты</h2>
             ${a.total ? `<span class="muted small">дома есть ${a.have} из ${a.total}</span>` : ''}</div>
+          ${a.total ? `<span class="meter dish-meter" aria-hidden="true"><i style="width:${100*a.have/a.total}%"></i></span>` : ''}
           ${servingsStepper(r)}
           ${limitHTML(r)}
           <p class="muted small hint-amt">Нажмите на количество, если у вас продукта больше или меньше.</p>
@@ -1148,6 +1173,10 @@
           ${unitSelect()}
           <button class="btn primary" type="submit" aria-label="Добавить">${icon('plus')}</button>
         </form>
+        <div class="row wrap" style="margin:6px 0 12px;gap:18px">
+          <button class="linklike small" data-act="voice-list">Добавить голосом</button>
+          <button class="linklike small" data-act="barcode-open">Штрихкод</button>
+        </div>
         <div id="list">${shopTodo()}</div>` : `
         <label class="search">${icon('search')}<input id="shopq" type="search" placeholder="Когда покупали…" value="${esc(ui.shopQ)}" data-input="shopQ"></label>
         <div id="list">${shopHistory()}</div>`}`;
@@ -1589,6 +1618,7 @@
   })();
   let rcCamera, rcBusy = false;
   function stopCamera() {
+    hooks.stopInput?.();
     rcCamera?.abort();
     rcCamera = null;
   }
