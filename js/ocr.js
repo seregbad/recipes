@@ -94,36 +94,56 @@
       if (dict[dict.length - 1] === '') dict.pop();
       trace('движок: файл поиска текста');
       let detBuf = await fetchBuf(url('det.onnx'), (v) => p(0.1 + v * 0.2));
-      trace('движок: файл чтения букв');
-      let recBuf = await fetchBuf(url('rec.onnx'), (v) => p(0.3 + v * 0.5));
       // без «запаса» памяти: иначе движок держит память под самую большую картинку и не отдаёт её,
       // а iPhone при нехватке памяти перезапускает приложение. Упрощение модели («all») тоже ест память при запуске.
       const so = { executionProviders: ['wasm'], enableCpuMemArena: false, enableMemPattern: false, executionMode: 'sequential', graphOptimizationLevel: 'basic' };
       trace('движок: запуск поиска текста');
       det = await window.ort.InferenceSession.create(new Uint8Array(detBuf), so);
       detBuf = null;
+      trace('движок: файл чтения букв');
+      let recBuf = await fetchBuf(url('rec.onnx'), (v) => p(0.3 + v * 0.5));
       p(0.9);
       trace('движок: запуск чтения букв');
       rec = await window.ort.InferenceSession.create(new Uint8Array(recBuf), so);
       recBuf = null;
       trace('движок: готов');
       p(1);
-    })().catch((e) => { ready = null; throw new Error('Не удалось загрузить распознавание (' + (e.message || e) + '). Нужен интернет при первом запуске'); });
+    })().catch(async (e) => {
+      try { await det?.release(); } catch {}
+      try { await rec?.release(); } catch {}
+      det = rec = ready = null;
+      throw new Error('Не удалось загрузить распознавание (' + (e.message || e) + '). Нужен интернет при первом запуске');
+    });
     return ready;
   }
 
   // ---------- Детектор: где на картинке текст ----------
-  async function detect(canvas) {
-    const W = Math.ceil(canvas.width / 32) * 32, H = Math.ceil(canvas.height / 32) * 32;
+  async function detect(canvas, y = 0, height = canvas.height) {
+    const W = Math.ceil(canvas.width / 32) * 32, H = Math.ceil(height / 32) * 32;
     const t = document.createElement('canvas'); t.width = W; t.height = H;
-    const tc = t.getContext('2d', { willReadFrequently: true });
-    tc.fillStyle = '#fff'; tc.fillRect(0, 0, W, H); tc.drawImage(canvas, 0, 0);
-    const d = tc.getImageData(0, 0, W, H).data, n = W * H, f = new Float32Array(3 * n);
-    t.width = t.height = 0;
+    const n = W * H, f = new Float32Array(3 * n);
+    let d;
+    try {
+      const tc = t.getContext('2d', { willReadFrequently: true });
+      tc.fillStyle = '#fff'; tc.fillRect(0, 0, W, H);
+      tc.drawImage(canvas, 0, y, canvas.width, height, 0, 0, canvas.width, height);
+      d = tc.getImageData(0, 0, W, H).data;
+    } finally { t.width = t.height = 0; }
     const mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
     for (let i = 0; i < n; i++) for (let ch = 0; ch < 3; ch++) f[ch * n + i] = (d[i * 4 + ch] / 255 - mean[ch]) / std[ch];
-    const out = await det.run({ [det.inputNames[0]]: new window.ort.Tensor('float32', f, [1, 3, H, W]) });
-    const m = out[det.outputNames[0]].data;
+    d = null;
+    const input = new window.ort.Tensor('float32', f, [1, 3, H, W]);
+    let out;
+    try {
+      out = await det.run({ [det.inputNames[0]]: input });
+      return detectionBoxes(out[det.outputNames[0]].data, W, H, { width: canvas.width, height });
+    } finally {
+      input.dispose?.();
+      if (out) Object.values(out).forEach(tensor => tensor.dispose?.());
+    }
+  }
+  function detectionBoxes(m, W, H, canvas) {
+    const n = W * H;
     // связные области карты вероятностей → прямоугольники
     const T = 0.3, seen = new Uint8Array(n), boxes = [], stack = [], pix = [];
     for (let p0 = 0; p0 < n; p0++) {
@@ -227,7 +247,8 @@
     if (box.curve) { canvas = straighten(canvas, box); b = { x1: 0, y1: 0, x2: canvas.width, y2: canvas.height }; }
     const sw = b.x2 - b.x1, sh = b.y2 - b.y1, H = 48, W = Math.min(2400, Math.max(16, Math.round((sw * H) / sh)));
     const t = scratch.canvas;
-    if (t.width !== W || t.height !== H) { t.width = W; t.height = H; }
+    if (t.height !== H) t.height = H;
+    if (t.width < W) t.width = Math.ceil(W / 64) * 64;
     const tc = t.getContext('2d', { willReadFrequently: true });
     tc.imageSmoothingEnabled = true; tc.imageSmoothingQuality = 'high';
     tc.fillStyle = '#fff'; tc.fillRect(0, 0, W, H);
@@ -262,24 +283,24 @@
   // и iPhone в такой момент перезапускает приложение. Полосы перекрываются, чтобы строка на стыке не потерялась:
   // каждая строка достаётся той полосе, где лежит её середина.
   async function detectTiled(canvas) {
-    const STRIP = [1280, 768, 640, 512][Math.min(3, +opts.lowMem || 0)], OV = 192;
+    const level = Math.min(3, Math.max(0, Math.floor(+opts.lowMem || 0)));
+    const budget = [Infinity, 480000, 360000, 280000][level];
+    const STRIP = Math.min([1280, 640, 512, 448][level], Math.max(320, Math.floor(budget / canvas.width / 32) * 32)), OV = 192;
     trace(`поиск текста: ${canvas.width}×${canvas.height}, полосы по ${STRIP}`);
-    if (canvas.height <= STRIP + OV / 2) return detect(canvas);
+    if (canvas.height <= STRIP) return detect(canvas);
     const all = [];
     for (let y = 0; y < canvas.height; y += STRIP - OV) {
       trace(`поиск текста: полоса с ${y}`);
       const h = Math.min(STRIP, canvas.height - y), last = y + h >= canvas.height;
-      const t = document.createElement('canvas'); t.width = canvas.width; t.height = h;
-      t.getContext('2d').drawImage(canvas, 0, y, canvas.width, h, 0, 0, canvas.width, h);
       const lo = y === 0 ? -Infinity : y + OV / 2, hi = last ? Infinity : y + h - OV / 2;
-      for (const b of await detect(t)) {
+      for (const b of await detect(canvas, y, h)) {
         const box = { ...b, y1: b.y1 + y, y2: b.y2 + y };
         if (b.curve) { box.curve = { ...b.curve, cy: b.curve.cy.map((v) => v + y) }; box.my = b.my + y; }
         const c = box.my != null ? box.my : (box.y1 + box.y2) / 2;
         if (c >= lo && c < hi) all.push(box);
       }
-      t.width = t.height = 0; // Safari освобождает память холста только так
       if (last) break;
+      if (level) await new Promise(resolve => setTimeout(resolve, 12));
     }
     return all;
   }
@@ -300,7 +321,8 @@
       for (const b of boxes) {
         const r = await readBox(canvas, b, scratch);
         b.text = r.text; b.conf = r.conf;
-        if (++done % 8 === 0) {
+        done++;
+        if (done % (opts.lowMem ? 4 : 8) === 0 || done === boxes.length) {
           trace(`чтение строк: ${done} из ${boxes.length}`);
           if (onProgress) onProgress(done / boxes.length);
           if (opts.lowMem) await new Promise(resolve => setTimeout(resolve, 12));

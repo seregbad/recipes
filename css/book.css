@@ -34,6 +34,25 @@
   .brand { letter-spacing:-.035em; font-weight:600; }
   .brand img { width:36px; height:36px; border-radius:12px; box-shadow:0 3px 8px #42251030; }
   .brand small { letter-spacing:0; color:#fff9ef !important; opacity:.9; }
+  .brand, #mode, .cook-head > div, .ing-t { min-width:0; }
+  #mode { white-space:normal; overflow-wrap:anywhere; }
+  #settings-btn, .brand img { flex:none; }
+  .cook-head, .ing-t { overflow-wrap:anywhere; }
+  #timers { max-height:30vh; overflow-y:auto; top:calc(64px + env(safe-area-inset-top)); }
+  body.cooking #timers { top:env(safe-area-inset-top); }
+  .timer button { min-width:36px; min-height:36px; place-items:center; }
+  @media (max-width:719px) {
+    .topbar { gap:8px; padding-inline:12px; }
+    .brand { flex:none; }
+    #mode { font-size:.7rem; }
+    #timers { padding-inline:12px; }
+    .page-head { flex-wrap:wrap; }
+    [data-book=settings] .btn, .empty .btn { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+    [data-book=recipes] #view > a.btn { white-space:normal; }
+  }
+  @media (max-width:389px) {
+    .topbar:has(#mode:not([hidden]):not(.local)) .brand span { display:none; }
+  }
   .dish-meter { display:block; width:100%; margin:0 0 12px; }
   .thumb > svg.ic { width:42px; height:42px; stroke-width:2; }
   .recipe .hero img { object-position:center; }

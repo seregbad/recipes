@@ -284,7 +284,7 @@
         <button class="btn primary" data-act="menu-shop" ${filled ? '' : 'disabled'}>${icon('cart')}<span>Продукты на неделю</span></button>
         <button class="btn" data-act="print-menu">${icon('print')}<span>Печать</span></button>
         ${filled ? `<button class="btn danger-ghost" data-act="menu-clear">${icon('trash')}<span>Очистить неделю</span></button>` : ''}
-        <small class="muted grow">Перетаскивайте блюда из списка слева в ячейки и между днями. Чтобы убрать, перетащите обратно в список или нажмите ×.</small>
+        <small class="muted grow">Нажмите + в нужный день или перетащите блюдо из списка. Чтобы убрать блюдо, нажмите ×.</small>
       </div>
       <div class="mgrid-wrap">
         <aside class="mside" data-drop="trash">
@@ -293,7 +293,7 @@
             `<button class="chip ${(ui.msideCat || '') === c ? 'on' : ''}" data-act="mside-cat" data-cat="${esc(c)}">${esc(c || 'Все')}</button>`).join('')}</div>
           <div id="mside-list" class="mside-list">${msideList()}</div>
         </aside>
-        <div class="mgrid-scroll"><table class="mgrid">
+        <div class="mgrid-scroll" tabindex="0" role="region" aria-label="Меню по дням недели"><table class="mgrid">
           <thead><tr><th></th>${days.map((d, i) => `<th class="${d === today ? 'today' : ''} ${d < today ? 'past' : ''}">${App.WD[i]}<small>${esc(U.fmtDate(d))}</small></th>`).join('')}</tr></thead>
           <tbody>${App.SLOTS.map(([k, l]) => `<tr><th>${l}</th>${days.map((d) => {
             const day = App.menuDay(d);

@@ -36,7 +36,7 @@
       img = await new Promise((resolve, reject) => {
         const im = new Image();
         im.onload = () => resolve(im);
-        im.onerror = () => reject(new Error('Не получилось открыть фото'));
+        im.onerror = () => { URL.revokeObjectURL(im.src); reject(new Error('Не получилось открыть фото')); };
         im.src = URL.createObjectURL(file);
       });
     }
@@ -46,8 +46,8 @@
     c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
     const ctx = c.getContext('2d');
     ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, 0, 0, c.width, c.height);
-    if (img.close) img.close(); else if (img.src) { URL.revokeObjectURL(img.src); img.src = ''; }
+    try { ctx.drawImage(img, 0, 0, c.width, c.height); }
+    finally { releaseImage(img); }
     return c;
   }
   function toCanvas(img, maxSide, crop) {
@@ -188,6 +188,7 @@
   function paperBox(img) {
     const c = toCanvas(img, 600);
     const { g, w, h } = toGray(c);
+    free(c);
     const t = otsu(g);
     const col = new Float32Array(w), row = new Float32Array(h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (g[y * w + x] > t) { col[x]++; row[y]++; }
@@ -203,7 +204,9 @@
   }
   // Наклон строк (±10°) методом проекций: при правильном угле строки текста дают самые «резкие» полосы
   function skewAngle(c) {
-    const { g, w, h } = toGray(toCanvas(c, 900));
+    const preview = toCanvas(c, 900);
+    const { g, w, h } = toGray(preview);
+    free(preview);
     // тёмная тема (светлый текст на тёмном) — переворачиваем яркость
     let mean = 0; for (let i = 0; i < g.length; i++) mean += g[i]; mean /= g.length;
     if (mean < 110) for (let i = 0; i < g.length; i++) g[i] = 255 - g[i];
@@ -281,7 +284,7 @@
     return o;
   }
   // Подготовить фото чека: { bin, gray, base, crop, angle }
-  function prepareReceipt(img) {
+  function prepareReceipt(img, variant = 'both') {
     // 1) наклон считаем по чеку с большим запасом вокруг (тесная рамка срезала бы углы наклонённого чека)
     const box = paperBox(img);
     const wide = box && {
@@ -292,11 +295,20 @@
     let full = toCanvas(img, 3200, wide || undefined);
     const angle = skewAngle(full);
     // 2) поворачиваем, 3) обрезаем уже ровный чек
-    if (angle) full = rotate(full, -angle);
+    if (angle) {
+      const old = full;
+      full = rotate(old, -angle);
+      if (old !== full) free(old);
+    }
     const box2 = paperBox(full);
-    let base = box2 ? toCanvas(full, 3200, box2) : full;
-    base = resizeTo(base, 1400, 7000);
-    return { base, gray: grayVariant(base), bin: binarize(grayVariant(base)), crop: !!(box || box2), angle };
+    const crop = box2 ? toCanvas(full, 3200, box2) : full;
+    if (crop !== full) free(full);
+    const base = resizeTo(crop, IOS ? 1100 : 1400, IOS ? 4000 : 7000);
+    free(crop);
+    const gray = grayVariant(base);
+    const bin = variant === 'gray' ? null : binarize(gray);
+    if (variant === 'bin') free(gray);
+    return { base, gray, bin, crop: !!(box || box2), angle };
   }
   // Для страниц и скриншотов (рецепты): без обрезки, но с выравниванием, масштабом и учётом тёмной темы
   function prepForOCR(img) {
@@ -366,6 +378,7 @@
   function textBox(src) {
     const c = toCanvas(src, 1000);
     const { g, w, h } = toGray(c);
+    free(c);
     const integ = new Float64Array((w + 1) * (h + 1));
     for (let y = 1; y <= h; y++) { let row = 0; for (let x = 1; x <= w; x++) { row += g[(y - 1) * w + x - 1]; integ[y * (w + 1) + x] = integ[(y - 1) * (w + 1) + x] + row; } }
     const R = Math.max(3, Math.round(Math.min(w, h) / 80)), area = (2 * R + 1) * (2 * R + 1);
@@ -405,9 +418,9 @@
   // а если распознавание уже однажды прервалось — ещё меньше (экономный режим).
   const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   // ступень экономии: 0 — обычный режим; после каждого вылета на 1 больше (до 3)
-  const lowMem = () => { try { return Math.min(3, +localStorage.getItem('kuhnya-ocr-lowmem') || 0); } catch (e) { return 0; } };
+  const lowMem = () => { try { return Math.max(0, Math.min(3, Math.floor(+localStorage.getItem('kuhnya-ocr-lowmem') || 0))); } catch (e) { return 0; } };
   const maxPx = () => [IOS ? 6e6 : 9e6, 3.5e6, 2.5e6, 1.8e6][lowMem()];
-  const maxSide = () => [IOS ? 2400 : 4200, IOS ? 2200 : 2800, 2300, 1900][lowMem()];
+  const maxSide = () => [IOS ? 2400 : 4200, IOS ? 2200 : 2800, IOS ? 2000 : 2300, 1900][lowMem()];
   const fitScale = (c, k) => Math.max(0.15, Math.min(k, 3.5, Math.sqrt(maxPx() / (c.width * c.height))));
   const free = (...cs) => cs.forEach((c) => { if (c && c.getContext && c.width) { c.width = 0; c.height = 0; } });
   // Найти чек, выровнять, привести к масштабу, удобному для сети (ширина текста ~800 px).
@@ -842,22 +855,39 @@
   }
 
   // Новый способ: нейросеть PP-OCR
-  async function scanNN(imgs, onProgress) {
+  async function scanNN(files, onProgress) {
     const say = (stage, p) => onProgress && onProgress({ stage, p });
     await window.OCR.load((p) => say('load', p));
     if (window.OCR.opts) window.OCR.opts.lowMem = lowMem() || (IOS ? 1 : 0);
-    const pages = [], preps = [];
-    let conf = 0, textH = Infinity;
-    for (const [n, img] of imgs.entries()) {
-      say('prep', 0);
-      trace('подготовка фото');
-      const prep = prepareNN(img);
+    const pages = [];
+    let conf = 0, textH = Infinity, qr = null;
+    for (const [n, file] of files.entries()) {
+      const img = await loadImage(file, maxSide());
+      let prep;
+      try {
+        if (!qr) { say('qr', 0); qr = await findQR(img).catch(() => null); }
+        say('prep', 0);
+        trace('подготовка фото');
+        prep = prepareNN(img);
+      } finally { releaseImage(img); }
+      const progress = (p) => say('ocr', (n + p) / files.length);
+      const result = await readPage(prep, progress, !qr);
+      qr ||= result.qr;
+      pages.push(result.lines);
+      conf += result.conf;
+      if (result.textH) textH = Math.min(textH, result.textH);
+    }
+    const text = mergePages(pages).join('\n');
+    return { qr, text, parsed: parseText(text), conf: (conf / Math.max(1, files.length)) * 100, engine: 'nn', textH: isFinite(textH) ? Math.round(textH) : 0 };
+  }
+
+  async function readPage(prep, progress, retryQR) {
+    let { canvas, scale } = prep;
+    try {
       trace(`чек вырезан: ${prep.src.width}×${prep.src.height}`);
-      preps.push(prep);
-      const progress = (p) => say('ocr', (n + p) / imgs.length);
       // сначала только ищем текст и смотрим высоту строк: сеть лучше всего читает строки высотой ~36 px,
       // поэтому мелко снятый чек увеличиваем, а крупный уменьшаем
-      let canvas = prep.canvas, scale = prep.scale, found = await window.OCR.find(canvas);
+      let found = await window.OCR.find(canvas);
       // наклон: сеть сама показывает, под каким углом идут строки, — выравниваем точно
       if (Math.abs(found.skew) >= 0.4 && Math.abs(found.skew) <= 40) {
         trace(`выравниваю наклон ${found.skew}°`);
@@ -874,31 +904,47 @@
         const k = fitScale(prep.src, (scale * 37) / found.medH);
         if (Math.abs(k / scale - 1) > 0.1) { scale = k; free(canvas); canvas = scaleCanvas(prep.src, k); found = null; }
       }
-      prep.canvas = null;
+      // Пробуем QR на выровненном чеке, затем отдаём исходник до чтения строк.
+      const qr = retryQR ? await findQR(prep.src).catch(() => null) : null;
+      free(prep.src);
       const r = await window.OCR.read(canvas, progress, found);
-      free(canvas);
-      pages.push(r.lines.map((L) => L.parts.map((b) => b.text).join(' ')));
-      conf += r.conf;
-      if (r.medH) textH = Math.min(textH, r.medH / 1.6 / scale);
-    }
-    const text = mergePages(pages).join('\n');
-    return { text, parsed: parseText(text), conf: (conf / Math.max(1, imgs.length)) * 100, engine: 'nn', preps, textH: isFinite(textH) ? Math.round(textH) : 0 };
+      return { qr, lines: r.lines.map(L => L.parts.map(b => b.text).join(' ')), conf: r.conf, textH: r.medH / 1.6 / scale };
+    } finally { free(canvas, prep.src); }
   }
 
   // Прежний способ (Tesseract) — запасной, если нейросеть не загрузилась
-  async function scanTess(imgs, qr, onProgress) {
-    const prepared = imgs.map(prepareReceipt);
+  async function scanTess(files, onProgress) {
     const worker = await makeWorker(onProgress, 'ocr');
+    let qr = null;
+    async function pass(variant, psm) {
+      let text = '', conf = 0;
+      for (const file of files) {
+        const img = await loadImage(file, maxSide());
+        let page;
+        try {
+          if (!qr && variant === 'bin') qr = await findQR(img).catch(() => null);
+          page = prepareReceipt(img, variant);
+        } finally { releaseImage(img); }
+        try {
+          if (!qr && variant === 'bin') qr = await findQR(page.base).catch(() => null);
+          free(page.base);
+          const result = await recognizeAll(worker, [page[variant]], psm);
+          text += result.text;
+          conf += result.conf;
+        } finally { free(page.base, page.gray, page.bin); }
+      }
+      return { text, conf: conf / Math.max(1, files.length) };
+    }
     try {
       // попытка 1: контрастный ч/б, строки одним блоком
-      const r1 = await recognizeAll(worker, prepared.map((p) => p.bin), '6');
+      const r1 = await pass('bin', '6');
       let best = { ...r1, parsed: parseText(r1.text) };
       const target = (b) => (qr ? qr.sum : b.parsed.total);
       const okEnough = (b) => target(b) && mismatch(b.parsed, target(b)) <= Math.max(1, target(b) * 0.01);
       // попытка 2 — только если первая не сошлась: мягкий серый, колонки переменной ширины
       if (!okEnough(best)) {
         worker.state.stage = 'ocr2';
-        const r2nd = await recognizeAll(worker, prepared.map((p) => p.gray), '4');
+        const r2nd = await pass('gray', '4');
         const alt = { ...r2nd, parsed: parseText(r2nd.text) };
         const mb = mismatch(best.parsed, target(best)), ma = mismatch(alt.parsed, target(alt));
         const better = isFinite(mb) || isFinite(ma)
@@ -906,7 +952,7 @@
           : alt.parsed.items.length * (alt.conf + 1) > best.parsed.items.length * (best.conf + 1);
         if (better) best = alt;
       }
-      return { ...best, engine: 'tess', preps: prepared.map((p) => ({ src: p.base })), textH: 0 };
+      return { ...best, qr, engine: 'tess', textH: 0 };
     } finally {
       worker.terminate();
     }
@@ -938,37 +984,17 @@
     // Сначала запускаем нейросеть, и только потом открываем фото: запуск сам требует много памяти,
     // и если в этот момент в памяти ещё и большое фото, iPhone перезапускает приложение.
     const useNN = window.OCR && !nnOff();
-    if (useNN) {
-      try { await window.OCR.load((p) => onProgress && onProgress({ stage: 'load', p })); } catch (e) { trace('движок не загрузился: ' + e.message); }
-    }
-    const imgs = [];
-    try {
-    for (const f of files) {
-      trace('открываю фото');
-      imgs.push(await loadImage(f, maxSide()));
-      trace(`фото ${imgs[imgs.length - 1].width}×${imgs[imgs.length - 1].height}`);
-    }
-    onProgress && onProgress({ stage: 'qr', p: 0 });
-    trace('ищу QR');
-    let qr = null;
-    for (const img of imgs) { qr = await findQR(img).catch(() => null); if (qr) break; }
-    trace(qr ? 'QR найден' : 'QR не найден');
-    onProgress && onProgress({ stage: 'prep', p: 0 });
-
+    const pages = Array.from(files);
     let res = null, nnError = !window.OCR ? 'модуль распознавания не подключён' : nnOff() ? 'нейросеть выключена на этом телефоне после вылетов' : '';
     if (useNN) {
-      try { res = await scanNN(imgs, onProgress); } catch (e) {
+      try { res = await scanNN(pages, onProgress); } catch (e) {
         nnError = String((e && e.message) || e).replace(/^Не удалось загрузить распознавание \(|\)\. Нужен интернет при первом запуске$/g, '');
         console.warn('Нейросеть не сработала, читаю чек прежним способом', e);
       }
     }
-    if (!res) { trace('облегчённый способ (Tesseract)'); res = await scanTess(imgs, qr, onProgress); }
+    if (!res) { trace('облегчённый способ (Tesseract)'); res = await scanTess(pages, onProgress); }
+    const qr = res.qr;
     trace('разбор текста');
-    // QR не нашёлся на исходном фото — пробуем на обрезанном и выровненном
-    if (!qr) for (const p of res.preps) { qr = await findQR(p.src).catch(() => null); if (qr) break; }
-    // большие картинки больше не нужны — сразу отдаём память
-    free(...res.preps.map((p) => p.src).filter((c) => c && c.getContext));
-    imgs.forEach((im) => { try { if (im.close) im.close(); else free(im); } catch (e) { /* не ImageBitmap */ } });
 
     trace(`готово: ${res.parsed.items.length} поз.`);
     const parsed = res.parsed, target = qr ? qr.sum : parsed.total;
@@ -980,7 +1006,6 @@
       fiscal: parsed.fiscal, qrraw: qr ? qr.raw : qrFromText(parsed),
       info: { engine: res.engine, nnError, conf: Math.round(res.conf), textH: res.textH, fixed: parsed.items.filter((i) => i.fixed).length },
     };
-    } finally { imgs.forEach(releaseImage); }
   }
 
   // Распознать текст с любых картинок (фото страницы рецепта, скриншот и т.п.)

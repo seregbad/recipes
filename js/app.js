@@ -1,7 +1,7 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
-  const APP_VERSION = 'v32';
+  const APP_VERSION = 'v33';
   const brand = $('.topbar .brand');
   if (brand) {
     const version = document.createElement('small');
@@ -110,9 +110,17 @@
   function hasAmong(names, ing) {
     return names.some((n) => U.sameIng(n, ingLabel(ing)) || U.sameIng(n, ing.name));
   }
-  function analyze(recipe, names) {
-    const ings = (recipe.ingredients || []).filter((i) => !(ui.ignoreStaples && (U.isStaple(ingLabel(i)) || i.unit === 'по вкусу')));
-    const missing = ings.filter((i) => !hasAmong(names, i));
+  function analyze(recipe, names, memo) {
+    // Один список рецептов часто содержит сотни повторений одного продукта.
+    const cached = (map, name, test) => {
+      if (!map) return test(name);
+      if (!map.has(name)) map.set(name, test(name));
+      return map.get(name);
+    };
+    const available = name => cached(memo?.available, name, value => names.some(n => U.sameIng(n, value)));
+    const ings = (recipe.ingredients || []).filter(i => !(ui.ignoreStaples &&
+      (i.unit === 'по вкусу' || cached(memo?.staples, ingLabel(i), U.isStaple))));
+    const missing = ings.filter(i => !available(ingLabel(i)) && (i.name === ingLabel(i) || !available(i.name)));
     return { total: ings.length, have: ings.length - missing.length, missing };
   }
 
@@ -179,7 +187,8 @@
   // ---------- Маршрутизация ----------
   const route = () => {
     const parts = (location.hash || '#/recipes').replace(/^#\/?/, '').split('/');
-    return { name: parts[0] || 'recipes', id: parts[1] ? decodeURIComponent(parts[1]) : null };
+    try { return { name: parts[0] || 'recipes', id: parts[1] ? decodeURIComponent(parts[1]) : null }; }
+    catch { return { name: 'recipes', id: null }; }
   };
   // версия для компьютера (desktop.html) подключает свои страницы и «крючки» через window.App
   const isDesktop = document.documentElement.dataset.app === 'desktop';
@@ -197,8 +206,9 @@
     { r: 'preserves', label: 'Заготовки', ic: 'snow' },
   ];
 
-  let needLogin = false;
+  let needLogin = false, started = false;
   function render() {
+    if (!started) return;
     const main = $('#view');
     const a = document.activeElement;
     const focusId = a && main.contains(a) && a.id;
@@ -216,7 +226,13 @@
     modeEl.title = st.mode === 'local' ? '' : 'Нажмите, чтобы отправить изменения и обновить данные сейчас';
 
     $('#tabbar').hidden = $('#topnav').hidden = $('#settings-btn').hidden = needLogin;
-    if (needLogin) { document.body.dataset.book = ''; main.innerHTML = viewLogin(); $('#alert').innerHTML = ''; return; }
+    if (needLogin) {
+      document.body.classList.remove('cooking');
+      keepAwake(false);
+      pauseTimers();
+      $('#timers').replaceChildren();
+      document.body.dataset.book = ''; main.innerHTML = viewLogin(); $('#alert').innerHTML = ''; return;
+    }
     catalog();
     const r = route();
     const nav = r.name === 'recipe' || r.name === 'cook' ? 'recipes' : r.name;
@@ -274,9 +290,10 @@
       <div class="page-head">
         <h1>Рецепты</h1>
         ${hook('selectionToggle')}
-        <label class="btn grow-0" title="txt, pdf, Word или фото страницы; можно несколько файлов сразу">${icon('upload')}<span>Из файла</span><input type="file" accept="${RECIPE_FILE_TYPES}" multiple data-act-change="recipe-files" hidden></label>
+        <label class="btn grow-0" title="txt, pdf, Word или фото страницы; можно несколько файлов сразу" aria-label="Добавить рецепт из файла">${icon('upload')}<span>Из файла</span><input type="file" accept="${RECIPE_FILE_TYPES}" multiple data-act-change="recipe-files" hidden></label>
         <button class="btn primary" data-act="recipe-new">${icon('plus')}<span>Рецепт</span></button>
       </div>
+      ${resumeCookingLink()}
       <div class="toolbar">
         <label class="search">${icon('search')}<input id="rq" type="search" placeholder="Название или ингредиент" value="${esc(ui.rq)}" data-input="rq"></label>
         <select id="rcat" data-change="rCat" aria-label="Категория">
@@ -316,10 +333,11 @@
     }
     if (!list.length) return `<div class="empty small">Ничего не нашлось</div>`;
     const names = pantry().map((p) => p.name);
+    const memo = { staples: new Map(), available: new Map() };
     return `${hook('recipeListTop', list)}<div class="rtable" role="table">
       <div class="rrow rhead" role="row">${hook('recipeRowStart', null, list)}<span></span><span>Название</span><span>Категория</span><span>Есть дома</span><span>Статус</span></div>
       ${list.map((r) => {
-        const a = analyze(r, names);
+        const a = analyze(r, names, memo);
         const pct = a.total ? Math.round((a.have / a.total) * 100) : 0;
         const host = r.url ? safeHost(r.url) : '';
         return `<div class="rrow" role="row">
@@ -1277,7 +1295,11 @@
   // незаконченный чек переживает закрытие окна и перезапуск приложения (только на этом устройстве)
   const RC_DRAFT_KEY = 'kuhnya-receipt-draft';
   function rcKeepDraft() {
-    try { if (receiptDraft) localStorage.setItem(RC_DRAFT_KEY, JSON.stringify(receiptDraft)); else localStorage.removeItem(RC_DRAFT_KEY); } catch (e) { /* память недоступна — черновик живёт до перезапуска */ }
+    try {
+      if (receiptDraft) localStorage.setItem(RC_DRAFT_KEY, JSON.stringify(receiptDraft));
+      else localStorage.removeItem(RC_DRAFT_KEY);
+      return true;
+    } catch { return false; }
   }
   try { const s = localStorage.getItem(RC_DRAFT_KEY); if (s) {
       receiptDraft = JSON.parse(s);
@@ -1293,6 +1315,13 @@
     readReceiptForm(f); rcKeepDraft();
     return true;
   }
+  let draftTimer;
+  function checkpointReceipt() {
+    clearTimeout(draftTimer);
+    if ($('#modal').open) rcBeforeClose();
+  }
+  window.addEventListener('pagehide', checkpointReceipt);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) checkpointReceipt(); });
   function rcDraftNote() {
     const d = receiptDraft;
     if (!d || !d.items || $('#modal').open) return '';
@@ -1602,14 +1631,14 @@
       // после каждого вылета — следующая ступень экономии (меньше фото и куски для нейросети)
       const lvl = Math.min(3, (+lsGet('kuhnya-ocr-lowmem') || 0) + 1);
       lsSet('kuhnya-ocr-lowmem', String(lvl));
-      // нейросеть вылетает дважды — на этом телефоне читаем облегчённым способом (хуже, зато без вылетов)
+      // После повторного сбоя предлагаем менее требовательный способ.
       const nnStep = /движок|поиск текста|чтение строк|подготовка|чек вырезан|выравниваю/.test(last);
       const nnCrashes = (+lsGet('kuhnya-nn-crashes') || 0) + (nnStep ? 1 : 0);
       lsSet('kuhnya-nn-crashes', String(nnCrashes));
       const tess = nnCrashes >= 2 && lsGet('kuhnya-ocr-engine') !== 'tess';
       if (tess) lsSet('kuhnya-ocr-engine', 'tess');
-      scanCrashNote = `Распознавание чека прервалось на шаге «${last}»: телефон перезапустил приложение (обычно из-за нехватки памяти). ` +
-        (tess ? 'Нейросеть на этом телефоне вылетает повторно, поэтому дальше чеки читаются облегчённым способом: он хуже читает названия, но не вылетает. Вернуть нейросеть можно в Настройках.'
+      scanCrashNote = `Распознавание чека прервалось на шаге «${last}». ` +
+        (tess ? 'После повторного сбоя включён облегчённый способ. Он может хуже читать названия. Вернуть нейросеть можно в настройках.'
           : `Включён экономный режим (ступень ${lvl} из 3), попробуйте ещё раз.`);
     } else if (fresh(PICK_MARK)) {
       scanCrashNote = 'Пока была открыта камера, телефон перезапустил приложение (так iPhone иногда освобождает память). Надёжнее сфотографировать чек обычной камерой, а потом в «Чек» выбрать фото из галереи.';
@@ -1795,10 +1824,10 @@
         await rcAskFns(receiptDraft);
         if (id !== receiptScanId || !$('#modal').open) return;
       }
-      rcKeepDraft();
+      const savedDraft = rcKeepDraft();
       // iPhone: память, занятую нейросетью, браузер не отдаёт до перезагрузки страницы, и приложение могло вылететь
       // уже на экране проверки. Черновик сохранён — перезапускаем страницу и сразу открываем проверку чека.
-      if (IS_IOS && res.info && res.info.engine === 'nn' && lsGet(RC_DRAFT_KEY)) {
+      if (IS_IOS && res.info && res.info.engine === 'nn' && savedDraft) {
         setStage('Готово, открываю проверку…', 1);
         lsSet('kuhnya-open-draft', '1');
         lsSet(SCAN_MARK, null);
@@ -2287,6 +2316,29 @@
   // РЕЖИМ «ГОТОВЛЮ»: экран не гаснет, крупные шаги, таймеры
   // =====================================================================
   let cookState = { id: null, done: new Set(), step: 0 };
+  const COOK_KEY = 'nasha-kuhnya:cook';
+  // Индексы шагов и ингредиентов имеют смысл только для той же версии рецепта.
+  const cookSignature = r => JSON.stringify([r.steps, r.ingredients, r.servings]);
+  function savedCooking() {
+    try {
+      const state = JSON.parse(lsGet(COOK_KEY));
+      if (!state || !(Date.now() - state.at < 12 * 3600000) || !Array.isArray(state.done) ||
+          !Number.isInteger(state.step) || state.step < 0) return null;
+      const recipe = Store.get('recipes', state.id);
+      if (recipe && state.signature === cookSignature(recipe)) return { ...state, recipe };
+    } catch { /* повреждённая локальная запись */ }
+    return null;
+  }
+  function resumeCookingLink() {
+    const saved = savedCooking();
+    return saved ? `<a class="btn small" style="margin-bottom:12px;max-width:100%;overflow-wrap:anywhere" href="#/cook/${encodeURIComponent(saved.id)}">Продолжить готовку · ${esc(saved.recipe.title)}</a>` : '';
+  }
+  function rememberCooking() {
+    const { id, step, done, signature } = cookState;
+    if (id && route().name === 'cook') lsSet(COOK_KEY, JSON.stringify({
+      id, step, done: [...done], signature, at: Date.now(), amounts: adj[id]
+    }));
+  }
   let wakeLock = null, wantAwake = false;
   async function keepAwake(on) {
     wantAwake = on;
@@ -2320,10 +2372,18 @@
   function viewCook(id) {
     const r = Store.get('recipes', id);
     if (!r) return `<a class="back" href="#/recipes">${icon('back')}Рецепты</a><div class="empty">Рецепт не найден</div>`;
-    if (cookState.id !== id) cookState = { id, done: new Set(), step: 0 };
+    const signature = cookSignature(r);
+    if (cookState.id !== id || cookState.signature !== signature) {
+      const saved = savedCooking();
+      const previous = saved?.id === id ? saved : null;
+      if (cookState.id === id) delete adj[id];
+      if (!adj[id] && previous?.amounts?.over && previous.amounts.f > 0) adj[id] = previous.amounts;
+      cookState = { id, signature, done: new Set(previous?.done), step: previous?.step || 0 };
+    }
+    rememberCooking();
     const steps = recipeSteps(r);
     const cur = Math.min(cookState.step, Math.max(steps.length - 1, 0));
-    const awakeNote = 'wakeLock' in navigator ? 'экран не погаснет' : 'на этом устройстве экран может гаснуть';
+    const awakeNote = 'Для звука таймера оставьте приложение открытым';
     return `<div class="cook">
       <div class="cook-head">
         <a class="icon-btn" href="#/recipe/${encodeURIComponent(r.id)}" aria-label="Выйти из режима готовки">${icon('x')}</a>
@@ -2358,14 +2418,48 @@
   // ---------- Таймеры (работают на любой странице) ----------
   let timers = [];
   let timerTick = null;
+  const TIMER_KEY = 'nasha-kuhnya:timers';
+  let audio, timersInMemory = false;
+  function prepareAudio() {
+    try {
+      if (!audio || audio.state === 'closed') audio = new (window.AudioContext || window.webkitAudioContext)();
+      if (audio.state !== 'running') audio.resume().catch(() => {});
+    } catch { /* в этом браузере остаётся видимый сигнал */ }
+    return audio;
+  }
+  function saveTimers() {
+    try {
+      if (timers.length) localStorage.setItem(TIMER_KEY, JSON.stringify(timers));
+      else localStorage.removeItem(TIMER_KEY);
+      timersInMemory = false;
+    } catch { timersInMemory = true; }
+  }
+  function restoreTimers() {
+    if (needLogin || !started) return;
+    if (timersInMemory) return renderTimers();
+    try {
+      const saved = JSON.parse(localStorage.getItem(TIMER_KEY) || '[]');
+      if (Array.isArray(saved)) timers = saved.filter(t => t && Number.isFinite(t.id) &&
+        typeof t.label === 'string' && Number.isFinite(t.end) && t.end > Date.now() - 86400000);
+    } catch { /* оставляем таймеры в памяти */ }
+    renderTimers();
+  }
+  function pauseTimers() { clearInterval(timerTick); timerTick = null; }
+  document.addEventListener('click', () => {
+    if (!needLogin && timers.some(t => !t.rang) && audio?.state !== 'running') prepareAudio();
+  }, { capture: true });
+  document.addEventListener('visibilitychange', () => document.hidden ? pauseTimers() : restoreTimers());
+  window.addEventListener('pagehide', pauseTimers);
+  window.addEventListener('pageshow', e => { if (e.persisted) restoreTimers(); });
+  window.addEventListener('storage', e => { if (e.key === TIMER_KEY && !document.hidden) restoreTimers(); });
   function fmtLeft(s) {
-    s = Math.max(0, Math.round(s));
+    s = Math.max(0, Math.ceil(s));
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
     return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
   }
   function beep() {
     try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const ctx = prepareAudio();
       [0, 0.35, 0.7].forEach((t) => {
         const o = ctx.createOscillator(), g = ctx.createGain();
         o.frequency.value = 880; o.connect(g); g.connect(ctx.destination);
@@ -2379,14 +2473,30 @@
   function renderTimers() {
     const box = $('#timers');
     const now = Date.now();
-    timers.forEach((t) => { if (!t.rang && t.end <= now) { t.rang = true; beep(); toast(`Таймер: ${t.label}, готово!`); } });
+    if (document.hidden || needLogin) { pauseTimers(); return; }
+    const finished = timers.filter(t => !t.rang && t.end <= now);
+    if (finished.length) {
+      finished.forEach(t => { t.rang = true; });
+      saveTimers();
+      beep();
+      toast(finished.length === 1 ? `Таймер: ${finished[0].label}, готово!` : `Готово таймеров: ${finished.length}`);
+    }
+    if (!timers.some(t => !t.rang)) pauseTimers();
+    else if (!timerTick) timerTick = setInterval(renderTimers, 1000);
+    // Не заменяем кнопку под пальцем каждую секунду.
+    if (!finished.length && box.children.length === timers.length &&
+        timers.every((t,i) => box.children[i].querySelector('button').dataset.id === String(t.id) &&
+          box.children[i].classList.contains('rang') === !!t.rang)) {
+      timers.forEach((t,i) => { if (!t.rang) box.children[i].querySelector('b').textContent = fmtLeft((t.end - now) / 1000); });
+      return;
+    }
     box.innerHTML = timers.map((t) => `<div class="timer ${t.rang ? 'rang' : ''}">${icon('clock')}<span>${esc(t.label)}</span>
       <b>${t.rang ? 'готово!' : fmtLeft((t.end - now) / 1000)}</b><button data-act="timer-stop" data-id="${t.id}" aria-label="Убрать таймер">${icon('x')}</button></div>`).join('');
-    if (!timers.length && timerTick) { clearInterval(timerTick); timerTick = null; }
   }
   function startTimer(sec, label) {
+    prepareAudio();
     timers.push({ id: Date.now() + Math.random(), label, end: Date.now() + sec * 1000 });
-    if (!timerTick) timerTick = setInterval(renderTimers, 1000);
+    saveTimers();
     renderTimers();
   }
 
@@ -2449,6 +2559,8 @@
     }
     let shop = 0;
     if (finished.length && fd.get('toshop')) shop = await addToShopping(finished);
+    if (savedCooking()?.id === r.id) lsSet(COOK_KEY, null);
+    if (cookState.id === r.id) cookState = { id: null, done: new Set(), step: 0 };
     closeModal();
     if (route().name === 'cook') location.hash = '#/recipe/' + encodeURIComponent(r.id);
     toast(`Записали${finished.length ? `, закончилось: ${finished.length}` : ''}${shop ? `, в покупки: ${shop}` : ''}`);
@@ -2695,7 +2807,7 @@
 
   // ---------- Наши блюда из «Меню недели»: состав (seed.js) + шаги (seed-steps.js) ----------
   const SEED_NOTE = 'Из нашей таблицы «Меню недели». Состав и количества типовые, поправьте под себя.';
-  const seedMap = () => new Map((window.SEED_RECIPES || []).map((s) => [U.norm(s[0]), s]));
+  const seedMap = new Map((window.SEED_RECIPES || []).map((s) => [U.norm(s[0]), s]));
   const seedFull = (s) => {
     const x = (window.SEED_STEPS || {})[s[0]] || [];
     return { time: x[0] || '', ings: s[3] + (x[1] ? '; ' + x[1] : ''), steps: (x[2] || []).join('\n'), note: x[3] || '', url: (window.SEED_SOURCES || {})[s[0]] || '' };
@@ -2705,8 +2817,7 @@
   const titleKey = (s) => U.stems(String(s).replace(/\(.*?\)/g, ' ')).slice().sort().join(' ');
   let seedKeys = null;
   function seedFor(r) {
-    const m = seedMap();
-    const exact = m.get(U.norm(r.title));
+    const exact = seedMap.get(U.norm(r.title));
     if (exact) return exact;
     if (!seedKeys) seedKeys = new Map((window.SEED_RECIPES || []).map((s) => [titleKey(s[0]), s]));
     const byWords = seedKeys.get(titleKey(r.title));
@@ -2895,11 +3006,13 @@
       const f = el.closest('form');
       readReceiptForm(f);
       receiptDraft.items.splice(+el.dataset.i, 1);
+      rcKeepDraft();
       openModal(receiptForm(receiptDraft));
     },
     'rc-add': (el) => {
       readReceiptForm(el.closest('form'));
       receiptDraft.items.push({ name: '', orig: '', qty: '1', unit: 'шт', total: 0, on: true });
+      rcKeepDraft();
       openModal(receiptForm(receiptDraft));
       const rows = document.querySelectorAll('#modal .rc-row [name="n"]');
       if (rows.length) rows[rows.length - 1].focus();
@@ -3126,6 +3239,7 @@
     'cook-ing': (el) => {
       const n = +el.dataset.i;
       if (cookState.done.has(n)) cookState.done.delete(n); else cookState.done.add(n);
+      rememberCooking();
       el.classList.toggle('done');
     },
     'cook-step': (el, e) => {
@@ -3139,7 +3253,7 @@
       refresh(); scrollToCurrentStep();
     },
     'timer-start': (el) => { startTimer(+el.dataset.sec, el.dataset.label); toast('Таймер запущен'); },
-    'timer-stop': (el) => { timers = timers.filter((t) => String(t.id) !== el.dataset.id); renderTimers(); },
+    'timer-stop': (el) => { timers = timers.filter((t) => String(t.id) !== el.dataset.id); saveTimers(); renderTimers(); },
     'shop-share': async () => {
       const todo = Store.all('shopping').filter((s) => s.status !== 'bought')
         .sort((a, b) => catOf(a.name).localeCompare(catOf(b.name), 'ru') || a.name.localeCompare(b.name, 'ru'));
@@ -3614,6 +3728,7 @@
       try {
         await Store.login(f.email.value.trim(), f.password.value);
         needLogin = false;
+        restoreTimers();
         render();
       } catch (e) {
         err.textContent = /invalid/i.test(e.message) ? 'Неверная почта или пароль' : e.message;
@@ -3660,6 +3775,7 @@
     if (el.id === 'pick-q') renderPickList();
     // экран проверки чека: сумма пересчитывается на лету
     const rf = el.closest && el.closest('form.receipt');
+    if (rf) { clearTimeout(draftTimer); draftTimer = setTimeout(checkpointReceipt, 300); }
     if (rf && el.name === 'n') el.dataset.edited = '1';
     if (rf && receiptDraft && (el.name === 'p' || el.name === 'on')) {
       readReceiptForm(rf);
@@ -3964,7 +4080,7 @@
   // связываем здесь, где есть полный справочник продуктов.
   let fixingKeys = false;
   async function fixRecipeKeys() {
-    if (fixingKeys || needLogin) return;
+    if (fixingKeys || needLogin || !started || !Store.fresh) return;
     const list = Store.all('recipes').filter((r) => (r.ingredients || []).some((i) => !i.key && i.name));
     if (!list.length) return;
     fixingKeys = true;
@@ -3977,7 +4093,7 @@
   // ---------- Открытые функции для версии на компьютере ----------
   function renderNav() {
     document.querySelectorAll('[data-nav]').forEach((navEl) => {
-      navEl.innerHTML = NAV.map((n) => `<a href="#/${n.r}" data-r="${n.r}">${icon(n.ic)}<span>${n.label}</span>${n.r === 'shopping' ? '<i class="nbadge" data-badge="shopping" hidden></i>' : ''}</a>`).join('');
+      navEl.innerHTML = NAV.map((n) => `<a href="#/${n.r}" data-r="${n.r}" aria-label="${esc(n.label)}" title="${esc(n.label)}">${icon(n.ic)}<span>${n.label}</span>${n.r === 'shopping' ? '<i class="nbadge" data-badge="shopping" hidden></i>' : ''}</a>`).join('');
     });
   }
   window.App = {
@@ -4003,7 +4119,7 @@
   const start = async () => {
     // Адрес базы задан, а её библиотека не загрузилась (плохая связь при первом запуске). Работать «локально»
     // в таком случае нельзя: записи остались бы только на этом устройстве и не попали бы в общую базу.
-    if (Store.libMissing) {
+    if (Store.libMissing || (!window.APP_CONFIG && location.protocol.startsWith('http'))) {
       $('#view').innerHTML = `<div class="empty">${icon('alert', 'big')}<h3>Не удалось загрузить приложение целиком</h3>
         <p>Не загрузилась часть, которая отвечает за общую базу. Проверьте интернет и попробуйте ещё раз.</p>
         <button class="btn primary" onclick="location.reload()">Обновить страницу</button></div>`;
@@ -4014,8 +4130,15 @@
     try {
       const res = await Store.init();
       needLogin = res.needLogin;
-    } catch (e) { fail(e); }
+      started = true;
+    } catch (e) {
+      fail(e);
+      $('#view').innerHTML = '<div class="empty"><p>Не удалось открыть данные. Попробуйте ещё раз.</p><button class="btn primary" onclick="location.reload()">Перезагрузить</button></div>';
+      return;
+    }
     render();
+    restoreTimers();
+    if (route().name === 'cook' && cookState.step) scrollToCurrentStep();
     fixRecipeKeys();
     autoSeedSteps();
     readyHooks.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } });
@@ -4028,7 +4151,7 @@
       }
     }
   };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+  if (document.readyState !== 'complete') document.addEventListener('DOMContentLoaded', start, { once: true });
   else setTimeout(start, 0);
 
   window.addEventListener('beforeinstallprompt', (e) => {
@@ -4038,6 +4161,30 @@
   });
 
   let lastVersionCheck = 0;
+  async function prepareUpdate(latest) {
+    if (!navigator.serviceWorker?.controller) return;
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) return;
+    await reg.update();
+    const worker = reg.installing || reg.waiting || reg.active;
+    if (!worker) throw Error();
+    if (worker.state !== 'activated') await new Promise((resolve, reject) => {
+      const done = () => {
+        if (worker.state === 'activated') resolve();
+        else if (worker.state === 'redundant') reject(Error());
+        else return;
+        worker.removeEventListener('statechange', done);
+      };
+      worker.addEventListener('statechange', done);
+      done();
+    });
+    const version = await new Promise(resolve => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = e => { channel.port1.close(); resolve(e.data); };
+      worker.postMessage('version', [channel.port2]);
+    });
+    if (!(Number(version) >= Number(latest))) throw Error();
+  }
   async function checkVersion(manual = false) {
     if (!location.protocol.startsWith('http')) return;
     if (!manual && Date.now() - lastVersionCheck < 60000) return;
@@ -4052,19 +4199,42 @@
         if (manual) toast('Установлена последняя версия ' + APP_VERSION);
         return;
       }
+      if (!manual) navigator.serviceWorker?.getRegistration().then(r => r?.update()).catch(() => {});
+      const current = $('#version-update');
+      if (current && !current.disabled && +current.dataset.latest < +latest) current.remove();
       if (!$('#version-update')) {
         const button = document.createElement('button');
         button.id = 'version-update';
         button.className = 'btn small primary';
         button.style.cssText = 'display:block;margin:8px auto';
         button.textContent = 'Обновить до v' + latest;
-        button.onclick = () => {
+        button.dataset.latest = latest;
+        button.onclick = async () => {
           if (Store.pending.length || rcBusy) return toast('Дождитесь сохранения изменений');
           if ($('#modal').open) return toast('Сначала закройте открытое окно');
           if (!confirm('Обновить приложение? Сохраните незавершённый ввод перед обновлением.')) return;
-          const url = new URL(location.href);
-          url.searchParams.set('nocache', Date.now());
-          location.replace(url.href);
+          button.disabled = true;
+          button.textContent = 'Загружаю обновление…';
+          const before = location.href;
+          let timeout;
+          try {
+            await Promise.race([prepareUpdate(latest), new Promise((_, reject) => {
+              timeout = setTimeout(() => reject(Error()), 25000);
+            })]);
+            if (Store.pending.length || rcBusy || $('#modal').open || location.href !== before ||
+                document.hidden || document.activeElement?.matches('input, textarea, select')) {
+              return toast('Обновление готово. Сохраните изменения и нажмите ещё раз.');
+            }
+            const url = new URL(location.href);
+            url.searchParams.set('nocache', Date.now());
+            location.replace(url.href);
+          } catch {
+            toast('Не удалось загрузить обновление. Попробуйте ещё раз позже.');
+          } finally {
+            clearTimeout(timeout);
+            button.disabled = false;
+            button.textContent = 'Обновить до v' + latest;
+          }
         };
         $('#view').before(button);
       }
@@ -4074,12 +4244,9 @@
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
     navigator.serviceWorker.addEventListener('controllerchange', () => { lastVersionCheck = 0; checkVersion(); });
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        checkVersion();
-        navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {});
-      }
-    });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
+    window.addEventListener('pageshow', e => { if (e.persisted) { lastVersionCheck = 0; checkVersion(); } });
+    window.addEventListener('online', () => { lastVersionCheck = 0; checkVersion(); });
     checkVersion();
   }
 })();

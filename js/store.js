@@ -404,7 +404,7 @@
   // Нужна, когда живое обновление не работает (через посредника его нет): базу целиком перечитываем, только если она изменилась.
   let fingerprint = '', lastFull = 0;
   async function poll() {
-    if (Store.loggedOut || Store._loading) return;
+    if (Store.loggedOut || Store._loading || !Store.online()) return;
     await Store.flush();
     const s = await ensureSession();
     if (s === 'out') { signedOut(); return; }
@@ -427,6 +427,7 @@
 
   async function sync() {
     if (Store.loggedOut) return;
+    if (!Store.online()) { setNet('offline'); return; }
     Store.syncing = true;
     try {
       await Store.flush();
@@ -471,11 +472,21 @@
     Store.mode = 'cloud';
     Store.client = window.supabase.createClient(BASE, cfg.supabaseAnonKey, { global: { fetch: timedFetch }, auth: { storageKey: STORAGE_KEY } });
     Store.pending = readJSON(OUTBOX_KEY) || [];
-    setAll(readJSON(CACHE_KEY)); // мгновенно показываем последнюю копию
+    const cached = readJSON(CACHE_KEY);
+    setAll(cached);
     applyPending();
     // Проверка входа может потребовать сеть (обновление ключа). Кто уже входил на этом устройстве, того не держим:
     // открываем сохранённую копию сразу, а вход и свежие данные подтянутся в фоне.
     const known = !!knownUser();
+    const savedSession = known && readJSON(STORAGE_KEY);
+    if (known && (cached || Store.pending.length) && savedSession?.user &&
+        (savedSession.user.email || '1') === knownUser()) {
+      // Сначала показываем копию на устройстве. Вход проверяется при синхронизации.
+      if (!Store.online()) Store.net = 'offline';
+      Store.subscribe();
+      setTimeout(syncQuiet, 0);
+      return { needLogin: false };
+    }
     const check = ensureSession();
     const s = await Promise.race([check, new Promise((r) => setTimeout(() => r('slow'), known ? 2500 : 15000))]);
     if (s === 'out' || (!known && s !== 'ok')) { Store.loggedOut = true; return { needLogin: true }; }
@@ -504,7 +515,7 @@
     if (Store.pending.length && !confirm(`Есть неотправленные изменения (${Store.pending.length}). Если выйти, они пропадут. Выйти?`)) return;
     if (Store.client) await Promise.race([Store.client.auth.signOut().catch(() => {}), new Promise((r) => setTimeout(r, 4000))]);
     try { indexedDB.deleteDatabase(archiveName()); } catch {}
-    [CACHE_KEY, OUTBOX_KEY, USER_KEY].forEach((k) => localStorage.removeItem(k));
+    [CACHE_KEY, OUTBOX_KEY, USER_KEY, 'nasha-kuhnya:cook', 'nasha-kuhnya:timers'].forEach((k) => localStorage.removeItem(k));
     // ключ входа supabase-js хранит сам; если сеть не ответила, убираем его вручную
     Object.keys(localStorage).filter((k) => /^sb-.*-auth-token/.test(k)).forEach((k) => localStorage.removeItem(k));
     location.reload();
@@ -536,10 +547,14 @@
         if (status === 'SUBSCRIBED' && was && was !== 'SUBSCRIBED') syncQuiet();
       });
     // после возврата во вкладку или появления сети — отправить накопленное и перечитать
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState !== 'visible') return;
+    let lastResume = 0;
+    const resume = () => {
+      if (document.visibilityState !== 'visible' || !Store.online() || Date.now() - lastResume < 1000) return;
+      lastResume = Date.now();
       if (Store.pending.length || Store.realtime !== 'SUBSCRIBED' || sinceSync() > 30000) pollQuiet();
-    });
+    };
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('pageshow', e => { if (e.persisted) resume(); });
     window.addEventListener('online', () => { backoff = 0; emit(); syncQuiet(); });
     window.addEventListener('offline', () => { setNet('offline'); emit(); });
     // страховка: если живое обновление не работает (посредник или оператор режет соединение), каждые 30 секунд
