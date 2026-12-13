@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Наша кухня</title>
+  <meta name="description" content="Наши рецепты, меню недели, продукты, покупки и заготовки">
+  <meta name="theme-color" content="#c2562f">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Наша кухня">
+  <style>
+    #boot { margin:12vh auto; padding:24px; max-width:340px; border-radius:20px; background:#fff7ec; color:#44291a; font:17px system-ui; text-align:center }
+    #boot a { display:block; padding:14px; color:#963b1b }
+  </style>
+  <link rel="stylesheet" href="css/styles.css?nocache=34" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="css/book.css?v=33&nocache=34" media="print" onload="this.media='all'">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/recipes"><img src="icons/icon.svg" alt="" width="28" height="28"><span>Наша кухня</span></a>
+    <button id="mode" class="mode" type="button" data-act="sync" hidden></button>
+    <nav id="topnav" data-nav aria-label="Разделы"></nav>
+    <a id="settings-btn" class="icon-btn" href="#/settings" aria-label="Настройки"></a>
+  </header>
+
+  <div id="timers" aria-live="polite"></div>
+  <div id="alert"></div>
+  <main id="view" class="wrap"><div class="empty small" id="boot">Наша кухня · Запуск без кэша…</div></main>
+  <script>
+    setTimeout(() => {
+      const boot = document.getElementById('boot');
+      if (!boot) return;
+      boot.textContent = 'Загрузка занимает больше времени, чем обычно. ';
+      const retry = document.createElement('button');
+      retry.className = 'btn small';
+      retry.textContent = 'Открыть заново';
+      retry.onclick = () => location.reload();
+      const direct = document.createElement('a');
+      direct.href = './open.html?retry=' + Date.now() + location.hash;
+      direct.textContent = 'Открыть без кэша';
+      boot.append(direct);
+      boot.append(retry);
+    }, 7000);
+  </script>
+
+  <nav id="tabbar" class="tabbar" data-nav aria-label="Разделы"></nav>
+
+  <dialog id="modal"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <datalist id="dl-ing"></datalist>
+  <datalist id="dl-places"></datalist>
+
+  <script src="js/config.js?nocache=34"></script>
+  <!-- Библиотека общей базы входит в офлайн-копию. -->
+  <script src="js/vendor/supabase-2.45.4/supabase.js?nocache=34"></script>
+  <script src="js/ingredients.js?v=25&nocache=34"></script>
+  <script src="js/seed.js?nocache=34"></script>
+  <script src="js/seed-steps.js?nocache=34"></script>
+  <script src="js/utils.js?nocache=34"></script>
+  <script src="js/store.js?v=33&nocache=34"></script>
+  <script src="js/ocr.js?v=33&nocache=34"></script>
+  <script src="js/receipt.js?v=33&nocache=34"></script>
+  <script src="js/receipt-files.js?v=28&nocache=34"></script>
+  <script src="js/recipe-extract.js?nocache=34"></script>
+  <script src="js/recipe-import.js?nocache=34"></script>
+  <script src="js/measures.js?nocache=34"></script>
+  <script src="js/prices.js?v=29&nocache=34"></script>
+  <script src="js/app.js?v=34&nocache=34"></script>
+  <script src="js/shopping-input.js?v=32&nocache=34"></script>
+</body>
+</html>

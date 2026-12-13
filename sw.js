@@ -1,8 +1,8 @@
 // Целая версия приложения устанавливается до переключения кэша.
-const CACHE = 'kuhnya-v33';
+const CACHE = 'kuhnya-v34';
 const SHELL = [
   './index.html', './desktop.html', './manifest.webmanifest', './manifest-desktop.webmanifest', './css/styles.css', './css/book.css?v=33', './css/desktop.css?v=33',
-  './js/config.js', './js/vendor/supabase-2.45.4/supabase.js', './js/vendor/supabase-2.45.4/591.supabase.js', './js/ingredients.js?v=25', './js/seed.js', './js/seed-steps.js', './js/utils.js', './js/store.js?v=33', './js/ocr.js?v=33', './js/receipt.js?v=33', './js/receipt-files.js?v=28', './js/recipe-extract.js', './js/recipe-import.js', './js/measures.js', './js/prices.js?v=29', './js/app.js?v=33', './js/shopping-input.js?v=32', './js/desktop.js?v=33',
+  './js/config.js', './js/vendor/supabase-2.45.4/supabase.js', './js/vendor/supabase-2.45.4/591.supabase.js', './js/ingredients.js?v=25', './js/seed.js', './js/seed-steps.js', './js/utils.js', './js/store.js?v=33', './js/ocr.js?v=33', './js/receipt.js?v=33', './js/receipt-files.js?v=28', './js/recipe-extract.js', './js/recipe-import.js', './js/measures.js', './js/prices.js?v=29', './js/app.js?v=34', './js/shopping-input.js?v=32', './js/desktop.js?v=33',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
 ];
 const CDN = 'https://cdn.jsdelivr.net/';
@@ -14,6 +14,9 @@ self.addEventListener('install', (e) => {
   e.waitUntil((async () => {
     const cache = await caches.open(CACHE);
     await cache.addAll(SHELL.map(path => new Request(path, { cache: 'reload' })));
+    for (const path of SHELL) {
+      if (!await checked(await cache.match(path), path.endsWith('.html'))) throw Error('Неполная загрузка ' + path);
+    }
     // Не активируем смесь старой разметки и нового кода при обновлении Pages.
     const version = CACHE.split('-v')[1];
     for (const page of ['./index.html', './desktop.html']) {
@@ -62,20 +65,48 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Даже при зависшей сети открываем локальную версию. Обновления проверяет app.js.
+  // Не подменяем аварийный вход сохранённой страницей.
   if (req.mode === 'navigate') {
     url.search = url.hash = '';
     if (url.href === root.href) url.pathname += 'index.html';
   }
   if (shellURLs.has(url.href)) {
-    e.respondWith((async () => {
-      const cache = await caches.open(CACHE).catch(() => null);
-      const hit = await cache?.match(url.href).catch(() => null);
-      if (hit) return hit;
-      const res = await fetch(req, { cache: 'reload' });
-      if (cache && res.ok) e.waitUntil(cache.put(url.href, res.clone()).catch(() => {}));
-      return res;
-    })());
+    e.respondWith(openFile(req, url));
   }
   // запросы к базе Supabase не кэшируем — это живые данные
 });
+
+async function checked(response, page) {
+  if (!response?.ok) return null;
+  const body = await response.clone().arrayBuffer();
+  if (!body.byteLength) return null;
+  if (page) {
+    const text = new TextDecoder().decode(body);
+    if (!text.includes('id="view"') || !text.includes('js/app.js?v=')) return null;
+  }
+  return response;
+}
+
+async function openFile(req, url) {
+  const page = req.mode === 'navigate';
+  const saved = caches.open(CACHE).then(c => c.match(url.href))
+    .then(res => checked(res, page)).catch(() => null);
+  const timeout = ms => new Promise(resolve => setTimeout(resolve, ms, null));
+  // Если хранилище зависло, скрипты и стили можно получить напрямую.
+  if (!page) {
+    const hit = await Promise.race([saved, timeout(1200)]);
+    if (hit) return hit;
+  }
+  const network = fetch(req, { cache: 'no-store' }).then(res => checked(res, page)).catch(() => null);
+  // При нормальной связи берём свежую страницу. На медленной сети не ждём дольше 0,9 с.
+  const fresh = await Promise.race([network, timeout(page ? 900 : 10000)]);
+  if (fresh) return fresh;
+  const fallback = await Promise.race([saved, timeout(500)]);
+  if (fallback) return fallback;
+  const late = await Promise.race([network, timeout(7000)]);
+  if (late) return late;
+  if (!page) return Response.error();
+  return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="padding:24px;font:18px system-ui;background:#fff7ec;color:#422"><h2>Наша кухня</h2>Не удалось открыть приложение. Проверьте интернет.<p><a href="./open.html">Открыть без кэша</a></p>', {
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
+  });
+}

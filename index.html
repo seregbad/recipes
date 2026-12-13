@@ -11,8 +11,12 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Наша кухня">
-  <link rel="stylesheet" href="css/styles.css">
-  <link rel="stylesheet" href="css/book.css?v=33">
+  <style>
+    #boot { margin:12vh auto; padding:24px; max-width:340px; border-radius:20px; background:#fff7ec; color:#44291a; font:17px system-ui; text-align:center }
+    #boot a { display:block; padding:14px; color:#963b1b }
+  </style>
+  <link rel="stylesheet" href="css/styles.css" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="css/book.css?v=33" media="print" onload="this.media='all'">
 </head>
 <body>
   <header class="topbar">
@@ -24,7 +28,7 @@
 
   <div id="timers" aria-live="polite"></div>
   <div id="alert"></div>
-  <main id="view" class="wrap"><div class="empty small" id="boot">Загрузка…</div></main>
+  <main id="view" class="wrap"><div class="empty small" id="boot">Наша кухня · Загрузка…</div></main>
   <script>
     setTimeout(() => {
       const boot = document.getElementById('boot');
@@ -34,8 +38,12 @@
       retry.className = 'btn small';
       retry.textContent = 'Открыть заново';
       retry.onclick = () => location.reload();
+      const direct = document.createElement('a');
+      direct.href = './open.html?retry=' + Date.now() + location.hash;
+      direct.textContent = 'Открыть без кэша';
+      boot.append(direct);
       boot.append(retry);
-    }, 12000);
+    }, 7000);
   </script>
 
   <nav id="tabbar" class="tabbar" data-nav aria-label="Разделы"></nav>
@@ -46,22 +54,22 @@
   <datalist id="dl-ing"></datalist>
   <datalist id="dl-places"></datalist>
 
-  <script defer src="js/config.js"></script>
+  <script src="js/config.js"></script>
   <!-- Библиотека общей базы входит в офлайн-копию. -->
-  <script defer src="js/vendor/supabase-2.45.4/supabase.js"></script>
-  <script defer src="js/ingredients.js?v=25"></script>
-  <script defer src="js/seed.js"></script>
-  <script defer src="js/seed-steps.js"></script>
-  <script defer src="js/utils.js"></script>
-  <script defer src="js/store.js?v=33"></script>
-  <script defer src="js/ocr.js?v=33"></script>
-  <script defer src="js/receipt.js?v=33"></script>
-  <script defer src="js/receipt-files.js?v=28"></script>
-  <script defer src="js/recipe-extract.js"></script>
-  <script defer src="js/recipe-import.js"></script>
-  <script defer src="js/measures.js"></script>
-  <script defer src="js/prices.js?v=29"></script>
-  <script defer src="js/app.js?v=33"></script>
-  <script defer src="js/shopping-input.js?v=32"></script>
+  <script src="js/vendor/supabase-2.45.4/supabase.js"></script>
+  <script src="js/ingredients.js?v=25"></script>
+  <script src="js/seed.js"></script>
+  <script src="js/seed-steps.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/store.js?v=33"></script>
+  <script src="js/ocr.js?v=33"></script>
+  <script src="js/receipt.js?v=33"></script>
+  <script src="js/receipt-files.js?v=28"></script>
+  <script src="js/recipe-extract.js"></script>
+  <script src="js/recipe-import.js"></script>
+  <script src="js/measures.js"></script>
+  <script src="js/prices.js?v=29"></script>
+  <script src="js/app.js?v=34"></script>
+  <script src="js/shopping-input.js?v=32"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 // «Наша кухня» — интерфейс приложения.
 (function () {
   const $ = (sel, root = document) => root.querySelector(sel);
-  const APP_VERSION = 'v33';
+  const APP_VERSION = 'v34';
   const brand = $('.topbar .brand');
   if (brand) {
     const version = document.createElement('small');
